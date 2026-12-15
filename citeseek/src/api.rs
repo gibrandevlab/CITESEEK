@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::chat::{ChatRequest, run_chat_job};
 use crate::collections::{self, UploadFields};
+use crate::compare::{CompareRequest, run_compare_job};
 use crate::errors::AppError;
 use crate::export::{self, ExportFormat};
 use crate::history;
@@ -259,6 +260,21 @@ pub async fn start_chat(
     let worker_job_id = job_id.clone();
     tokio::spawn(async move {
         run_chat_job(worker_state, worker_job_id, request).await;
+    });
+    Ok(Json(json!({ "job_id": job_id })))
+}
+
+pub async fn start_compare(
+    State(state): State<AppState>,
+    Path(collection_id): Path<String>,
+    Json(request): Json<CompareRequest>,
+) -> Result<Json<Value>, AppError> {
+    crate::compare::validate_selection(&state.db, &collection_id, &request.paper_ids).await?;
+    let job_id = store::create_job(&state.db, "compare").await?;
+    let worker_state = state.clone();
+    let worker_job_id = job_id.clone();
+    tokio::spawn(async move {
+        run_compare_job(worker_state, worker_job_id, collection_id, request).await;
     });
     Ok(Json(json!({ "job_id": job_id })))
 }

@@ -1,56 +1,44 @@
 # HANDOFF — CiteSeek MVP
 
 ## Status milestone
-- M1-M6 selesai. **M7 (koleksi, simpan/unggah PDF, chat, panel kutipan PDF.js)
-  dan M8 (tes end-to-end bermock) SELESAI.**
-- Verifikasi akhir: `cargo check`, `cargo clippy --all-targets -- -D warnings`,
-  dan `cargo test -- --nocapture` hijau. **57 tes lulus, 0 gagal, 0 dilewati.**
-- 7 tes DB berjalan ke MySQL `citeseek_test`: 4 `db::tests::*`, 1 pipeline
-  search, 1 koleksi, 1 end-to-end. Tidak ada tes DB yang dilewati.
+- M1-M9 selesai. **M9 (riwayat per koleksi, `/riwayat`, jalankan ulang,
+  ekspor sitasi APA/IEEE/BibTeX) SELESAI.**
+- Verifikasi akhir M9: `cargo check`, `cargo clippy --all-targets -- -D warnings`,
+  `cargo test` hijau. **66 tes lulus, 0 gagal, 0 dilewati.**
+- 8 tes DB berjalan ke MySQL `citeseek_test` (termasuk `history::tests`).
+- Commit terakhir M9: `5d982b3`.
 
-## Struktur file (relevan M7-M8)
+## Struktur file (relevan M9)
 ```
 citeseek/
-  src/main.rs        AppState; route `/`, `/chat`, `/koleksi`; API lengkap;
-                     DefaultBodyLimit 60 MB
-  src/api.rs         search/job, collections CRUD, simpan paper,
-                     upload multipart, chat job, PDF `/api/papers/{id}/pdf`
-  src/collections.rs CRUD koleksi + membership, simpan paper (reuse cache),
-                     upload PDF + metadata (Crossref opsional)
-  src/chat.rs        chat per koleksi, rewrite follow-up (3 turn), retrieval
-                     hanya paper koleksi, job progress
-  src/crossref.rs    lookup DOI untuk upload (base URL dapat di-override)
-  src/prompts.rs     + FOLLOWUP_REWRITE_PROMPT / fill_followup_prompt
-  static/index.html  tombol Simpan PDF/Upload PDF, pilih/buat koleksi,
-                     panel kutipan + PDF.js 3.11.174 dari jsDelivr
-  static/chat.html   halaman chat per koleksi + panel kutipan
-  static/collections.html  buat/ubah/hapus koleksi, lihat/keluarkan paper,
-                     unggah PDF dengan DOI/metadata manual
-  src/e2e_tests.rs   search -> simpan -> upload -> chat (isolasi koleksi) ->
-                     follow-up -> sajikan PDF, semua mock wiremock
+  src/history.rs     simpan/daftar riwayat, ReuseKey + matches, parse_sources
+  src/export.rs      ekspor sitasi APA/IEEE/BibTeX dari metadata, tanpa LLM
+  src/search.rs      SearchRequest.rerun, reuse jawaban search, simpan riwayat
+  src/chat.rs        ChatRequest.rerun, reuse jawaban chat (tanpa history),
+                     simpan riwayat chat per koleksi
+  src/api.rs         GET /api/history, GET /api/export/citations
+  src/main.rs        route `/riwayat`
+  static/riwayat.html  filter koleksi, daftar entri, tombol jalankan ulang
+  static/*.html      nav Riwayat + link ekspor sitasi
 ```
 
-## Keputusan penting M7-M8
-- `CROSSREF_BASE_URL` ditambahkan ke Config (default Crossref) agar upload
-  ber-DOI dapat diuji dengan wiremock; search source Crossref tetap M11.
-- Upload tanpa DOI memakai metadata form; dengan DOI, field kosong diisi
-  Crossref, field yang diisi pengguna tetap menang. DOI yang sudah ada di DB
-  dipakai ulang id-nya.
-- PDF hanya disajikan lewat id paper; hash file divalidasi 64 hex dan
-  `abstract_only` ditolak dengan 404. Panel kutipan menampilkan chunk Markdown
-  dan merender halaman PDF; sumber abstrak menyatakan tidak ada halaman.
-- Chat hanya memuat chunk dari `collection_papers` koleksi terpilih, memakai
-  `answer::answer_question` bersama, dan menyimpan hasil di job MySQL.
-  Riwayat chat sementara dikirim klien (maks 3 turn) sampai M9.
-- Semua teks eksternal/model dirender dengan `textContent`.
-- Simpan/unggah PDF masih sinkron (tanpa job id); search dan chat memakai job.
+## Keputusan penting M9
+- Riwayat search disimpan dengan `collection_id = NULL, kind = 'search'`;
+  riwayat chat dengan `collection_id` koleksi, `kind = 'chat'`.
+- Reuse hanya jika question, filters_json, llm_model, embed_model, dan set
+  paper_ids (dinormalisasi sort+dedup) sama. `rerun: true` melewati reuse.
+- Chat hanya memakai reuse jika `history` kosong (follow-up tidak di-cache).
+- `SearchResponse`/`ChatResponse` punya field `reused`; entri baru disimpan
+  hanya jika `reused == false`.
+- Ekspor sitasi endpoint: `/api/export/citations?format=apa|ieee|bibtex`
+  dengan `paper_id` atau `collection_id`. Field kosong dihilangkan.
+- Semua teks eksternal/model tetap dirender dengan `textContent`.
 
 ## Masalah terbuka / langkah berikutnya
-- M9: nyimpan riwayat per koleksi, halaman `/riwayat`, tombol jalankan ulang,
-  ekspor sitasi APA/IEEE/BibTeX.
-- M10: tabel perbandingan 2-8 paper + ekspor CSV/Markdown.
+- M10: tabel perbandingan 2-8 paper (metode/data/hasil/keterbatasan) dari
+  chunk + nomor halaman, ekspor CSV/Markdown.
 - M11: Crossref, Semantic Scholar, arXiv, PubMed, Europe PMC, DOAJ sebagai
-  sumber search (saat ini OpenAlex saja).
-- README.md belum ada. `/riwayat` belum dirutekan (menunggu M9).
+  sumber search (saat ini OpenAlex saja; Crossref baru lookup DOI).
+- README.md belum ada.
 - Linker MSVC tidak ada; toolchain GNU via `rustup override`; jalankan cargo
   dari dalam `citeseek/`.

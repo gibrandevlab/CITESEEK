@@ -21,6 +21,9 @@
     .warnings { color: #b45309; }
     .error { color: #b91c1c; }
     a { word-break: break-word; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #8886; padding: .4rem .5rem; vertical-align: top; text-align: left; }
+    th { background: #8881; }
   </style>
 </head>
 <body>
@@ -66,6 +69,24 @@
           <span id="upload-status" class="muted"></span>
         </div>
       </form>
+      <form id="compare-form">
+        <strong>Bandingkan paper</strong>
+        <p class="muted">Centang 2 sampai 8 paper di bawah, lalu klik Bandingkan. Kolom: metode, data, hasil, keterbatasan. Sel bernilai "tidak disebutkan" bila tidak ada bukti di kutipan.</p>
+        <div class="row">
+          <label>Topik (opsional) <input type="text" id="compare-question" placeholder="Contoh: pengaruh kafein pada memori"></label>
+          <button type="submit" id="compare-button">Bandingkan</button>
+          <span id="compare-status" class="muted"></span>
+        </div>
+      </form>
+      <div id="compare-result" hidden>
+        <div class="row">
+          <strong>Tabel perbandingan</strong>
+          <button type="button" id="compare-csv">Unduh CSV</button>
+          <button type="button" id="compare-markdown">Unduh Markdown</button>
+        </div>
+        <p id="compare-warnings" class="warnings"></p>
+        <div id="compare-table"></div>
+      </div>
       <div id="papers"></div>
     </section>
   </main>
@@ -79,8 +100,17 @@
     const uploadForm = document.getElementById("upload-form");
     const uploadStatus = document.getElementById("upload-status");
     const uploadButton = document.getElementById("upload-button");
+    const compareForm = document.getElementById("compare-form");
+    const compareButton = document.getElementById("compare-button");
+    const compareStatus = document.getElementById("compare-status");
+    const compareResult = document.getElementById("compare-result");
+    const compareTable = document.getElementById("compare-table");
+    const compareWarnings = document.getElementById("compare-warnings");
+    const compareQuestion = document.getElementById("compare-question");
     let collections = [];
     let selectedId = null;
+    let selectedForCompare = new Set();
+    let lastCompare = null;
 
     function clear(node) {
       while (node.firstChild) node.removeChild(node.firstChild);
@@ -203,6 +233,19 @@
       detailEmpty.hidden = papers.length > 0;
       for (const paper of papers) {
         const card = el("div", null, "card");
+        if (paper.id) {
+          const pickLabel = el("label", null, "row");
+          const pick = el("input");
+          pick.type = "checkbox";
+          pick.checked = selectedForCompare.has(paper.id);
+          pick.addEventListener("change", () => {
+            if (pick.checked) selectedForCompare.add(paper.id);
+            else selectedForCompare.delete(paper.id);
+          });
+          pickLabel.appendChild(pick);
+          pickLabel.appendChild(document.createTextNode(" Pilih untuk dibandingkan"));
+          card.appendChild(pickLabel);
+        }
         card.appendChild(el("strong", paper.title || "(tanpa judul)"));
         if (paper.is_preprint) card.appendChild(el("span", "preprint", "badge"));
         if (paper.abstract_only) card.appendChild(el("span", "hanya abstrak", "badge"));
@@ -262,6 +305,10 @@
 
     async function selectCollection(id) {
       selectedId = id;
+      selectedForCompare = new Set();
+      lastCompare = null;
+      compareResult.hidden = true;
+      compareStatus.textContent = "";
       const collection = collections.find((c) => c.id === id);
       detailEl.hidden = false;
       detailTitle.textContent = collection ? "Paper di " + collection.name : "Paper";
@@ -272,6 +319,77 @@
       }
       const data = await response.json();
       renderPapers(data.papers || []);
+    }
+
+    function clearNode(node) {
+      while (node.firstChild) node.removeChild(node.firstChild);
+    }
+
+    function cellText(cell) {
+      if (!cell) return "tidak disebutkan";
+      const value = cell.nilai || "tidak disebutkan";
+      const pages = Array.isArray(cell.halaman) ? cell.halaman : [];
+      if (pages.length === 0) return value;
+      return value + " (hal. " + pages.join(", ") + ")";
+    }
+
+    function renderCompare(result) {
+      clearNode(compareTable);
+      clearNode(compareWarnings);
+      for (const warning of result.warnings || []) {
+        compareWarnings.appendChild(el("p", warning));
+      }
+      const table = document.createElement("table");
+      const head = document.createElement("thead");
+      const headRow = document.createElement("tr");
+      for (const label of ["Paper", "Metode", "Data", "Hasil", "Keterbatasan"]) {
+        headRow.appendChild(el("th", label));
+      }
+      head.appendChild(headRow);
+      table.appendChild(head);
+      const body = document.createElement("tbody");
+      for (const row of result.rows || []) {
+        const tr = document.createElement("tr");
+        const paper = row.paper || {};
+        const meta = [paper.authors ? (paper.authors || []).join(", ") : "", paper.year]
+          .filter(Boolean)
+          .join(" · ");
+        const paperCell = document.createElement("td");
+        paperCell.appendChild(el("strong", paper.title || "(tanpa judul)"));
+        if (meta) paperCell.appendChild(el("div", meta, "muted"));
+        tr.appendChild(paperCell);
+        for (const key of ["metode", "data", "hasil", "keterbatasan"]) {
+          tr.appendChild(el("td", cellText(row[key])));
+        }
+        body.appendChild(tr);
+      }
+      table.appendChild(body);
+      compareTable.appendChild(table);
+      compareResult.hidden = false;
+    }
+
+    function downloadText(filename, text, mime) {
+      const blob = new Blob([text], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async function pollCompareJob(jobId) {
+      while (true) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const response = await fetch("/api/jobs/" + encodeURIComponent(jobId));
+        const job = await response.json();
+        if (!response.ok) throw new Error(job.error || "Gagal membaca status job.");
+        compareStatus.textContent = job.message || "";
+        if (job.status === "done") return job.result || {};
+        if (job.status === "failed") throw new Error(job.error || "Job gagal.");
+      }
     }
 
     document.getElementById("create-form").addEventListener("submit", async (event) => {
@@ -341,6 +459,52 @@
       } finally {
         uploadButton.disabled = false;
       }
+    });
+
+    compareForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.textContent = "";
+      if (!selectedId) return;
+      const paperIds = Array.from(selectedForCompare).filter(Boolean);
+      if (paperIds.length < 2 || paperIds.length > 8) {
+        errorEl.textContent = "Pilih 2 sampai 8 paper untuk dibandingkan.";
+        return;
+      }
+      compareButton.disabled = true;
+      compareStatus.className = "muted";
+      compareStatus.textContent = "Mengirim permintaan…";
+      try {
+        const response = await fetch(
+          "/api/collections/" + encodeURIComponent(selectedId) + "/compare",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              paper_ids: paperIds,
+              question: compareQuestion.value.trim() || null,
+            }),
+          }
+        );
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Gagal memulai perbandingan.");
+        const result = await pollCompareJob(data.job_id);
+        lastCompare = result;
+        renderCompare(result);
+        compareStatus.textContent = "Selesai.";
+      } catch (err) {
+        errorEl.textContent = err instanceof Error ? err.message : String(err);
+        compareStatus.textContent = "";
+      } finally {
+        compareButton.disabled = false;
+      }
+    });
+
+    document.getElementById("compare-csv").addEventListener("click", () => {
+      if (lastCompare) downloadText("perbandingan.csv", lastCompare.csv || "", "text/csv;charset=utf-8");
+    });
+
+    document.getElementById("compare-markdown").addEventListener("click", () => {
+      if (lastCompare) downloadText("perbandingan.md", lastCompare.markdown || "", "text/markdown;charset=utf-8");
     });
 
     loadCollections().catch((err) => {

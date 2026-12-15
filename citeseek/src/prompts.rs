@@ -103,6 +103,24 @@ Previous conversation:
 Follow-up message: {question}
 "#;
 
+pub const COMPARISON_SYSTEM: &str = r#"You extract structured comparison fields from scientific paper excerpts.
+Respond ONLY with valid JSON in this exact shape:
+{"metode": {"nilai": "...", "halaman": [1]}, "data": {"nilai": "...", "halaman": [1]}, "hasil": {"nilai": "...", "halaman": [1]}, "keterbatasan": {"nilai": "...", "halaman": [1]}}
+
+Rules:
+- Use only information present in the excerpts; never invent content.
+- Each nilai must be concise and specific; keep exact numbers, units, and dataset names.
+- halaman lists only page numbers printed in the excerpt headers; use [] when no page is available.
+- If the excerpts contain no evidence for a field, set nilai to exactly "tidak disebutkan" and halaman to [].
+- Do not output markdown fences or any text outside the JSON object.
+"#;
+
+pub const COMPARISON_PROMPT: &str = r#"Paper: {title}
+
+Excerpts:
+{chunks}
+"#;
+
 pub fn fill_query_expansion_prompt(n_queries: usize, question: &str) -> String {
     QUERY_EXPANSION_PROMPT
         .replace("{n_queries}", &n_queries.to_string())
@@ -138,6 +156,12 @@ pub fn fill_followup_prompt(history: &str, question: &str) -> String {
     FOLLOWUP_REWRITE_PROMPT
         .replace("{history}", history)
         .replace("{question}", question)
+}
+
+pub fn fill_comparison_prompt(title: &str, chunks: &str) -> String {
+    COMPARISON_PROMPT
+        .replace("{title}", title)
+        .replace("{chunks}", chunks)
 }
 
 #[cfg(test)]
@@ -201,5 +225,15 @@ mod tests {
         assert!(!filled.contains("{question}"));
         assert!(filled.contains("T: kafein?"));
         assert!(filled.contains("Bagaimana dosisnya?"));
+    }
+
+    #[test]
+    fn comparison_prompt_fills_title_and_chunks() {
+        let filled = fill_comparison_prompt("Judul Paper", "Halaman 1: isi");
+        assert!(!filled.contains("{title}"));
+        assert!(!filled.contains("{chunks}"));
+        assert!(filled.contains("Judul Paper"));
+        assert!(filled.contains("Halaman 1: isi"));
+        assert!(COMPARISON_SYSTEM.contains("tidak disebutkan"));
     }
 }

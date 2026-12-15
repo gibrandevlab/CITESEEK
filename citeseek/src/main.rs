@@ -2,6 +2,7 @@ mod answer;
 mod api;
 mod chat;
 mod collections;
+mod compare;
 mod config;
 mod crossref;
 mod db;
@@ -121,6 +122,10 @@ pub fn build_router(state: AppState) -> Router {
             delete(api::remove_paper),
         )
         .route("/api/collections/{id}/upload", post(api::upload_paper))
+        .route(
+            "/api/collections/{id}/compare",
+            post(api::start_compare),
+        )
         .route("/api/chat", post(api::start_chat))
         .route("/api/history", get(api::list_history))
         .route("/api/export/citations", get(api::export_citations))
