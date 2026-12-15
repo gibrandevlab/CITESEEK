@@ -4,6 +4,7 @@ use axum::Json;
 use serde_json::json;
 
 #[derive(Debug, thiserror::Error)]
+#[allow(dead_code)] // Some variants are used starting in later milestones.
 pub enum AppError {
     #[error("konfigurasi tidak lengkap: {0}")]
     Config(String),

@@ -1,14 +1,19 @@
 mod config;
+mod db;
 mod errors;
+mod models;
+mod prompts;
 
 use axum::routing::get;
 use axum::{response::Html, Json, Router};
 use config::Config;
 use serde_json::json;
+use sqlx::SqlitePool;
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
+    pub db: SqlitePool,
 }
 
 async fn index() -> Html<&'static str> {
@@ -41,8 +46,12 @@ async fn main() -> anyhow::Result<()> {
             "variabel lingkungan belum diisi; fitur LLM tidak akan berjalan"
         );
     }
+    let pool = db::init_db(&config.database_path).await?;
     let bind_addr = config.bind_addr.clone();
-    let app = build_router(AppState { config });
+    let app = build_router(AppState {
+        config,
+        db: pool,
+    });
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     tracing::info!("CiteSeek berjalan di http://{bind_addr}");
     axum::serve(listener, app).await?;
