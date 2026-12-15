@@ -12,6 +12,7 @@ pub struct Config {
     pub contact_email: String,
     pub openalex_api_key: String,
     pub openalex_base_url: String,
+    pub openrouter_api_keys: Vec<String>,
     pub semantic_scholar_api_key: String,
     pub ncbi_api_key: String,
     pub database_url: String,
@@ -48,6 +49,9 @@ impl Config {
             contact_email: get("CONTACT_EMAIL", ""),
             openalex_api_key: get("OPENALEX_API_KEY", ""),
             openalex_base_url: get("OPENALEX_BASE_URL", "https://api.openalex.org"),
+            openrouter_api_keys: lookup("OPENROUTER_API_KEYS")
+                .map(|value| parse_api_keys(&value))
+                .unwrap_or_default(),
             semantic_scholar_api_key: get("SEMANTIC_SCHOLAR_API_KEY", ""),
             ncbi_api_key: get("NCBI_API_KEY", ""),
             database_url: get("DATABASE_URL", ""),
@@ -57,10 +61,35 @@ impl Config {
         }
     }
 
+    /// API keys for chat calls. The shared pool wins when configured so a
+    /// comma-separated list can be rotated across requests.
+    pub fn llm_api_keys(&self) -> Vec<String> {
+        if !self.openrouter_api_keys.is_empty() {
+            return self.openrouter_api_keys.clone();
+        }
+        if self.llm_api_key.is_empty() {
+            Vec::new()
+        } else {
+            vec![self.llm_api_key.clone()]
+        }
+    }
+
+    /// API keys for embedding calls, with the same pool precedence as chat.
+    pub fn embed_api_keys(&self) -> Vec<String> {
+        if !self.openrouter_api_keys.is_empty() {
+            return self.openrouter_api_keys.clone();
+        }
+        if self.embed_api_key.is_empty() {
+            Vec::new()
+        } else {
+            vec![self.embed_api_key.clone()]
+        }
+    }
+
     /// Variables that must be present before the LLM-backed features can work.
     pub fn missing_required(&self) -> Vec<&'static str> {
         let mut missing = Vec::new();
-        if self.llm_api_key.is_empty() {
+        if self.llm_api_keys().is_empty() {
             missing.push("LLM_API_KEY");
         }
         if self.llm_model.is_empty() {
@@ -71,6 +100,17 @@ impl Config {
         }
         missing
     }
+}
+
+fn parse_api_keys(raw: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    for key in raw.split(',') {
+        let key = key.trim();
+        if !key.is_empty() && !keys.iter().any(|existing: &String| existing == key) {
+            keys.push(key.to_string());
+        }
+    }
+    keys
 }
 
 #[cfg(test)]
@@ -97,5 +137,30 @@ mod tests {
         });
         assert_eq!(config.bind_addr, "127.0.0.1:8000");
         assert_eq!(config.embed_model, "other");
+    }
+
+    #[test]
+    fn openrouter_api_keys_support_comma_separated_pool() {
+        let config = Config::from_lookup(|key| match key {
+            "OPENROUTER_API_KEYS" => Some(" key-a, key-b , key-a, ".to_string()),
+            "LLM_API_KEY" => Some("single-key".to_string()),
+            _ => None,
+        });
+        assert_eq!(
+            config.llm_api_keys(),
+            vec!["key-a".to_string(), "key-b".to_string()]
+        );
+        assert_eq!(config.embed_api_keys(), config.llm_api_keys());
+    }
+
+    #[test]
+    fn dedicated_keys_used_when_pool_is_absent() {
+        let config = Config::from_lookup(|key| match key {
+            "LLM_API_KEY" => Some("llm-key".to_string()),
+            "EMBED_API_KEY" => Some("embed-key".to_string()),
+            _ => None,
+        });
+        assert_eq!(config.llm_api_keys(), vec!["llm-key".to_string()]);
+        assert_eq!(config.embed_api_keys(), vec!["embed-key".to_string()]);
     }
 }

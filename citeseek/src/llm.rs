@@ -2,12 +2,14 @@
 
 use std::cmp::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::Semaphore;
 
+use crate::config::Config;
 use crate::errors::AppError;
 use crate::models::Paper;
 use crate::prompts::{fill_paper_select_prompt, fill_query_expansion_prompt};
@@ -82,7 +84,8 @@ fn truncate_chars(text: &str, max: usize) -> String {
 pub struct LlmClient {
     http: reqwest::Client,
     base_url: String,
-    api_key: String,
+    api_keys: Arc<Vec<String>>,
+    next_key: Arc<AtomicUsize>,
     model: String,
     semaphore: Arc<Semaphore>,
 }
@@ -93,6 +96,15 @@ impl LlmClient {
         api_key: impl Into<String>,
         model: impl Into<String>,
     ) -> Result<Self, AppError> {
+        Self::with_api_keys(base_url, vec![api_key.into()], model)
+    }
+
+    /// Build a client that rotates through a pool of API keys per request.
+    pub fn with_api_keys(
+        base_url: impl Into<String>,
+        api_keys: Vec<String>,
+        model: impl Into<String>,
+    ) -> Result<Self, AppError> {
         let http = reqwest::Client::builder()
             .timeout(LLM_TIMEOUT)
             .user_agent("CiteSeek/0.1")
@@ -101,10 +113,25 @@ impl LlmClient {
         Ok(Self {
             http,
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            api_key: api_key.into(),
+            api_keys: Arc::new(
+                api_keys
+                    .into_iter()
+                    .map(|key| key.trim().to_string())
+                    .filter(|key| !key.is_empty())
+                    .collect(),
+            ),
+            next_key: Arc::new(AtomicUsize::new(0)),
             model: model.into(),
             semaphore: Arc::new(Semaphore::new(MAX_LLM_CONCURRENCY)),
         })
+    }
+
+    pub fn from_config(config: &Config) -> Result<Self, AppError> {
+        Self::with_api_keys(
+            config.llm_base_url.clone(),
+            config.llm_api_keys(),
+            config.llm_model.clone(),
+        )
     }
 
     pub async fn chat(&self, messages: &[ChatMessage]) -> Result<String, AppError> {
@@ -120,8 +147,8 @@ impl LlmClient {
         };
         let url = format!("{}/chat/completions", self.base_url);
         let mut builder = self.http.post(&url).json(&request);
-        if !self.api_key.trim().is_empty() {
-            builder = builder.bearer_auth(self.api_key.trim());
+        if let Some(key) = self.next_api_key() {
+            builder = builder.bearer_auth(key);
         }
         let response = builder
             .send()
@@ -153,6 +180,14 @@ impl LlmClient {
             ));
         }
         Ok(content)
+    }
+
+    fn next_api_key(&self) -> Option<String> {
+        if self.api_keys.is_empty() {
+            return None;
+        }
+        let index = self.next_key.fetch_add(1, AtomicOrdering::Relaxed) % self.api_keys.len();
+        Some(self.api_keys[index].clone())
     }
 
     async fn chat_json_with_repair(&self, messages: &[ChatMessage]) -> Result<Value, AppError> {
@@ -526,5 +561,45 @@ mod tests {
             .expect_err("fails");
         assert!(matches!(error, AppError::External(_)));
         assert!(error.to_string().contains("500"));
+    }
+
+    #[tokio::test]
+    async fn chat_rotates_api_keys_from_pool() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(completion("ok")))
+            .mount(&server)
+            .await;
+        let client = LlmClient::with_api_keys(
+            server.uri(),
+            vec!["key-one".to_string(), "key-two".to_string()],
+            "test-model",
+        )
+        .expect("client");
+        for _ in 0..3 {
+            client
+                .chat(&[ChatMessage::user("hi")])
+                .await
+                .expect("call succeeds");
+        }
+        let requests = server.received_requests().await.expect("requests");
+        let auth: Vec<Option<&str>> = requests
+            .iter()
+            .map(|request| {
+                request
+                    .headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+            })
+            .collect();
+        assert_eq!(
+            auth,
+            vec![
+                Some("Bearer key-one"),
+                Some("Bearer key-two"),
+                Some("Bearer key-one")
+            ]
+        );
     }
 }
