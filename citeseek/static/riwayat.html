@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Riwayat — CiteSeek</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; padding: 1.5rem; max-width: 960px; margin-inline: auto; line-height: 1.5; }
+    h1 { margin-top: 0; }
+    nav { display: flex; gap: 1rem; margin-bottom: 1rem; }
+    nav a { font-weight: 600; }
+    .row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+    button { font: inherit; padding: .4rem .8rem; cursor: pointer; }
+    select { font: inherit; padding: .35rem; }
+    .card { border: 1px solid #8886; border-radius: .5rem; padding: .8rem 1rem; margin-bottom: .8rem; }
+    .muted { opacity: .75; font-size: .9rem; }
+    .warnings { color: #b45309; }
+    .error { color: #b91c1c; }
+    pre.answer { white-space: pre-wrap; font: inherit; background: #8881; padding: .8rem; border-radius: .5rem; }
+    .citation { margin: .2rem .2rem .2rem 0; }
+    a { word-break: break-word; }
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="/">Cari</a>
+    <a href="/chat">Chat</a>
+    <a href="/koleksi">Koleksi</a>
+    <a href="/riwayat">Riwayat</a>
+  </nav>
+  <main>
+    <h1>Riwayat</h1>
+    <p>Pertanyaan, jawaban, dan sumber disimpan per koleksi. Jawaban tersimpan dipakai ulang hanya jika pertanyaan, filter, model, dan daftar paper tidak berubah.</p>
+    <div class="row">
+      <label for="collection-filter">Koleksi
+        <select id="collection-filter"><option value="">Semua</option></select>
+      </label>
+      <button type="button" id="refresh-button">Muat ulang</button>
+      <span id="status" class="muted"></span>
+    </div>
+    <p id="error" class="error"></p>
+    <section>
+      <h2>Daftar riwayat</h2>
+      <div id="entries"></div>
+    </section>
+    <section id="rerun-section" hidden>
+      <h2>Hasil jalankan ulang</h2>
+      <p id="rerun-status" class="muted"></p>
+      <pre class="answer" id="rerun-answer"></pre>
+      <div id="rerun-warnings" class="warnings"></div>
+      <div id="rerun-sources"></div>
+    </section>
+  </main>
+  <script>
+    const collectionFilter = document.getElementById("collection-filter");
+    const entriesEl = document.getElementById("entries");
+    const statusEl = document.getElementById("status");
+    const errorEl = document.getElementById("error");
+    const rerunSection = document.getElementById("rerun-section");
+    const rerunStatus = document.getElementById("rerun-status");
+    const rerunAnswer = document.getElementById("rerun-answer");
+    const rerunWarnings = document.getElementById("rerun-warnings");
+    const rerunSources = document.getElementById("rerun-sources");
+    let collections = [];
+    let entries = [];
+
+    function clear(node) {
+      while (node.firstChild) node.removeChild(node.firstChild);
+    }
+
+    function el(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      if (className) node.className = className;
+      return node;
+    }
+
+    function collectionName(id) {
+      const found = collections.find((collection) => collection.id === id);
+      return found ? found.name : "";
+    }
+
+    function renderSources(node, sources) {
+      clear(node);
+      if (!sources || sources.length === 0) {
+        node.appendChild(el("p", "Tidak ada sumber yang lolos validasi sitasi.", "muted"));
+        return;
+      }
+      for (const group of sources) {
+        const paper = group.paper || {};
+        const card = el("div", null, "card");
+        card.appendChild(el("strong", paper.title || "(tanpa judul)"));
+        const meta = [paper.journal, paper.year, paper.doi ? "DOI: " + paper.doi : null]
+          .filter(Boolean)
+          .join(" · ");
+        if (meta) card.appendChild(el("div", meta, "muted"));
+        const citations = el("div", null, "row");
+        for (const citation of group.citations || []) {
+          const label = citation.page
+            ? "[" + citation.key + ", hal. " + citation.page + "]"
+            : "[" + citation.key + "]";
+          citations.appendChild(
+            el("span", label + (citation.is_abstract ? " (hanya abstrak)" : ""), "citation")
+          );
+        }
+        card.appendChild(citations);
+        node.appendChild(card);
+      }
+    }
+
+    function renderEntries() {
+      clear(entriesEl);
+      if (entries.length === 0) {
+        entriesEl.appendChild(el("p", "Belum ada riwayat.", "muted"));
+        return;
+      }
+      for (const entry of entries) {
+        const card = el("div", null, "card");
+        const kind = entry.kind_label || entry.kind || "";
+        const collection = entry.collection_id ? collectionName(entry.collection_id) : "";
+        const header = [kind, collection, entry.created_at].filter(Boolean).join(" · ");
+        card.appendChild(el("div", header, "muted"));
+        card.appendChild(el("strong", entry.question || "(tanpa pertanyaan)"));
+        card.appendChild(el("pre", entry.answer || "", "answer"));
+        const sourcesTitle = el("div", "Sumber", "muted");
+        card.appendChild(sourcesTitle);
+        const sourcesBox = el("div");
+        renderSources(sourcesBox, entry.sources);
+        card.appendChild(sourcesBox);
+        const controls = el("div", null, "row");
+        const rerun = el("button", "Jalankan ulang");
+        rerun.type = "button";
+        rerun.addEventListener("click", () => rerunEntry(entry, rerun));
+        controls.appendChild(rerun);
+        card.appendChild(controls);
+        entriesEl.appendChild(card);
+      }
+    }
+
+    async function pollJob(jobId) {
+      while (true) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const response = await fetch("/api/jobs/" + encodeURIComponent(jobId));
+        const job = await response.json();
+        if (!response.ok) throw new Error(job.error || "Gagal membaca status job.");
+        rerunStatus.textContent = job.message || "";
+        if (job.status === "done") return job.result || {};
+        if (job.status === "failed") throw new Error(job.error || "Job gagal.");
+      }
+    }
+
+    async function rerunEntry(entry, button) {
+      errorEl.textContent = "";
+      rerunSection.hidden = false;
+      rerunAnswer.textContent = "";
+      clear(rerunWarnings);
+      clear(rerunSources);
+      rerunStatus.textContent = "Mengirim permintaan…";
+      button.disabled = true;
+      try {
+        let payload;
+        let endpoint;
+        if (entry.kind === "chat") {
+          if (!entry.collection_id) throw new Error("Koleksi riwayat tidak ditemukan.");
+          endpoint = "/api/chat";
+          payload = {
+            collection_id: entry.collection_id,
+            message: entry.question,
+            history: [],
+            rerun: true,
+          };
+        } else {
+          endpoint = "/api/search";
+          payload = {
+            question: entry.question,
+            filters: entry.filters || {},
+            rerun: true,
+          };
+        }
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Permintaan gagal.");
+        const result = await pollJob(data.job_id);
+        rerunAnswer.textContent = result.answer || "";
+        for (const warning of result.warnings || []) {
+          rerunWarnings.appendChild(el("p", warning));
+        }
+        renderSources(rerunSources, result.sources);
+        rerunStatus.textContent = result.reused ? "Selesai (memakai riwayat)." : "Selesai.";
+        await loadEntries();
+      } catch (err) {
+        errorEl.textContent = err instanceof Error ? err.message : String(err);
+        rerunStatus.textContent = "";
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function loadEntries() {
+      errorEl.textContent = "";
+      statusEl.textContent = "Memuat…";
+      try {
+        const params = new URLSearchParams();
+        const collectionId = collectionFilter.value;
+        if (collectionId) {
+          params.set("collection_id", collectionId);
+          params.set("kind", "chat");
+        }
+        const query = params.toString();
+        const response = await fetch("/api/history" + (query ? "?" + query : ""));
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Gagal memuat riwayat.");
+        entries = data.entries || [];
+        renderEntries();
+        statusEl.textContent = entries.length + " entri.";
+      } catch (err) {
+        errorEl.textContent = err instanceof Error ? err.message : String(err);
+        statusEl.textContent = "";
+      }
+    }
+
+    async function loadCollections() {
+      const response = await fetch("/api/collections");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Gagal memuat koleksi.");
+      collections = data.collections || [];
+      for (const collection of collections) {
+        const option = el("option", collection.name);
+        option.value = collection.id;
+        collectionFilter.appendChild(option);
+      }
+      const wanted = new URLSearchParams(window.location.search).get("collection");
+      if (wanted && collections.some((collection) => collection.id === wanted)) {
+        collectionFilter.value = wanted;
+      }
+    }
+
+    collectionFilter.addEventListener("change", loadEntries);
+    document.getElementById("refresh-button").addEventListener("click", loadEntries);
+
+    loadCollections()
+      .then(loadEntries)
+      .catch((err) => {
+        errorEl.textContent = err instanceof Error ? err.message : String(err);
+      });
+  </script>
+</body>
+</html>

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::answer::{self, AnswerResult, EvidenceItem, SourceGroup};
 use crate::embeddings::EmbeddingClient;
 use crate::errors::AppError;
+use crate::history;
 use crate::ingestion;
 use crate::models::{Filters, JobStatus, Paper};
 use crate::papers;
@@ -25,6 +26,8 @@ pub struct SearchRequest {
     pub filters: Filters,
     #[serde(default)]
     pub answer_length: Option<String>,
+    #[serde(default)]
+    pub rerun: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +37,8 @@ pub struct SearchResponse {
     pub papers: Vec<Paper>,
     pub sources: Vec<SourceGroup>,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub reused: bool,
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
@@ -340,6 +345,33 @@ async fn run_search_inner(
         .iter()
         .filter_map(|paper| paper.id.clone())
         .collect();
+    let filters_json = serde_json::to_string(&request.filters)
+        .unwrap_or_else(|_| "{}".to_string());
+    if !request.rerun
+        && let Some(entry) = history::find_reusable(
+            &state.db,
+            &history::ReuseKey {
+                collection_id: None,
+                kind: "search",
+                question: &question,
+                filters_json: Some(&filters_json),
+                llm_model: &state.config.llm_model,
+                embed_model: &state.config.embed_model,
+                paper_ids: &paper_ids,
+            },
+        )
+        .await?
+    {
+        let sources = history::parse_sources(&entry)?;
+        return Ok(SearchResponse {
+            question,
+            answer: entry.answer,
+            papers: final_papers,
+            sources,
+            warnings,
+            reused: true,
+        });
+    }
     let query_vector = match query_vector {
         Some(vector) => vector,
         None => state.embed.embed_one(&question).await?,
@@ -393,6 +425,7 @@ async fn run_search_inner(
         papers: final_papers,
         sources: answer_result.sources,
         warnings,
+        reused: false,
     })
 }
 
@@ -402,6 +435,33 @@ pub async fn run_search_job(state: AppState, job_id: String, request: SearchRequ
     match run_search_inner(&state, &job_id, &request).await {
         Ok(response) => match serde_json::to_string(&response) {
             Ok(result_json) => {
+                if !response.reused {
+                    let filters_json = serde_json::to_string(&request.filters)
+                        .unwrap_or_else(|_| "{}".to_string());
+                    let paper_ids: Vec<String> = response
+                        .papers
+                        .iter()
+                        .filter_map(|paper| paper.id.clone())
+                        .collect();
+                    if let Err(err) = history::save_history(
+                        &state.db,
+                        history::NewHistory {
+                            kind: "search".to_string(),
+                            collection_id: None,
+                            question: response.question.clone(),
+                            answer: response.answer.clone(),
+                            sources: response.sources.clone(),
+                            filters_json: Some(filters_json),
+                            llm_model: Some(state.config.llm_model.clone()),
+                            embed_model: Some(state.config.embed_model.clone()),
+                            paper_ids,
+                        },
+                    )
+                    .await
+                    {
+                        tracing::warn!(job_id, error = %err, "gagal menyimpan riwayat pencarian");
+                    }
+                }
                 if let Err(err) =
                     store::finish_job(&state.db, &job_id, "selesai", &result_json).await
                 {
@@ -582,6 +642,7 @@ mod tests {
             question: "Apakah kafein meningkatkan memori kerja?".to_string(),
             filters: Filters::default(),
             answer_length: None,
+            rerun: false,
         };
         run_search_job(state, job_id.clone(), request).await;
 

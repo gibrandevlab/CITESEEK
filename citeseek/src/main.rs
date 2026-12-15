@@ -7,6 +7,8 @@ mod crossref;
 mod db;
 mod embeddings;
 mod errors;
+mod export;
+mod history;
 mod ingestion;
 mod llm;
 mod models;
@@ -85,6 +87,10 @@ async fn collections_page() -> Html<&'static str> {
     Html(include_str!("../static/collections.html"))
 }
 
+async fn history_page() -> Html<&'static str> {
+    Html(include_str!("../static/riwayat.html"))
+}
+
 async fn health() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok" }))
 }
@@ -94,6 +100,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/", get(index))
         .route("/chat", get(chat_page))
         .route("/koleksi", get(collections_page))
+        .route("/riwayat", get(history_page))
         .route("/api/health", get(health))
         .route("/api/search", post(api::start_search))
         .route("/api/jobs/{id}", get(api::get_job))
@@ -115,6 +122,8 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/collections/{id}/upload", post(api::upload_paper))
         .route("/api/chat", post(api::start_chat))
+        .route("/api/history", get(api::list_history))
+        .route("/api/export/citations", get(api::export_citations))
         .route("/api/papers/{id}/pdf", get(api::get_paper_pdf))
         .layer(DefaultBodyLimit::max(60 * 1024 * 1024))
         .with_state(state)

@@ -28,6 +28,7 @@
     <a href="/">Cari</a>
     <a href="/chat">Chat</a>
     <a href="/koleksi">Koleksi</a>
+    <a href="/riwayat">Riwayat</a>
   </nav>
   <main>
     <h1>Koleksi</h1>
@@ -167,6 +168,18 @@
         });
         row.appendChild(remove);
         card.appendChild(row);
+        const exportRow = el("div", null, "row");
+        exportRow.appendChild(el("span", "Ekspor sitasi koleksi:", "muted"));
+        for (const [format, label] of [["apa", "APA"], ["ieee", "IEEE"], ["bibtex", "BibTeX"]]) {
+          const link = el("a", label);
+          link.href =
+            "/api/export/citations?collection_id=" +
+            encodeURIComponent(collection.id) +
+            "&format=" +
+            format;
+          exportRow.appendChild(link);
+        }
+        card.appendChild(exportRow);
         collectionsEl.appendChild(card);
       }
     }
@@ -213,6 +226,20 @@
           links.appendChild(pdf);
         }
         card.appendChild(links);
+        if (paper.id) {
+          const exportRow = el("div", null, "row");
+          exportRow.appendChild(el("span", "Ekspor sitasi:", "muted"));
+          for (const [format, label] of [["apa", "APA"], ["ieee", "IEEE"], ["bibtex", "BibTeX"]]) {
+            const link = el("a", label);
+            link.href =
+              "/api/export/citations?paper_id=" +
+              encodeURIComponent(paper.id) +
+              "&format=" +
+              format;
+            exportRow.appendChild(link);
+          }
+          card.appendChild(exportRow);
+        }
         const remove = el("button", "Keluarkan dari koleksi");
         remove.type = "button";
         remove.addEventListener("click", async () => {

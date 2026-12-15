@@ -6,6 +6,7 @@ use crate::AppState;
 use crate::answer::{self, SourceGroup};
 use crate::collections;
 use crate::errors::AppError;
+use crate::history;
 use crate::llm::ChatMessage;
 use crate::models::{JobStatus, Paper};
 use crate::prompts::fill_followup_prompt;
@@ -32,6 +33,8 @@ pub struct ChatRequest {
     pub history: Vec<ChatTurn>,
     #[serde(default)]
     pub answer_length: Option<String>,
+    #[serde(default)]
+    pub rerun: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +44,8 @@ pub struct ChatResponse {
     pub answer: String,
     pub sources: Vec<SourceGroup>,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub reused: bool,
 }
 
 async fn progress(state: &AppState, job_id: &str, message: &str) {
@@ -118,6 +123,35 @@ async fn run_chat_inner(
             "koleksi ini belum memiliki paper".to_string(),
         ));
     }
+    if !request.rerun
+        && request.history.is_empty()
+        && let Some(entry) = history::find_reusable(
+            &state.db,
+            &history::ReuseKey {
+                collection_id: Some(&request.collection_id),
+                kind: "chat",
+                question: &message,
+                filters_json: None,
+                llm_model: &state.config.llm_model,
+                embed_model: &state.config.embed_model,
+                paper_ids: &papers
+                    .iter()
+                    .filter_map(|paper| paper.id.clone())
+                    .collect::<Vec<_>>(),
+            },
+        )
+        .await?
+    {
+        let sources = history::parse_sources(&entry)?;
+        return Ok(ChatResponse {
+            question: message.clone(),
+            standalone_question: message,
+            answer: entry.answer,
+            sources,
+            warnings: Vec::new(),
+            reused: true,
+        });
+    }
 
     progress(state, job_id, "menulis ulang pertanyaan lanjutan").await;
     let standalone = rewrite_followup(state, &request.history, &message).await?;
@@ -193,6 +227,7 @@ async fn run_chat_inner(
         answer: result.answer,
         sources: result.sources,
         warnings: result.warnings,
+        reused: false,
     })
 }
 
@@ -202,6 +237,45 @@ pub async fn run_chat_job(state: AppState, job_id: String, request: ChatRequest)
     match run_chat_inner(&state, &job_id, &request).await {
         Ok(response) => match serde_json::to_string(&response) {
             Ok(result_json) => {
+                if !response.reused {
+                    let paper_ids = match collections::list_collection_papers(
+                        &state.db,
+                        &request.collection_id,
+                    )
+                    .await
+                    {
+                        Ok(papers) => papers
+                            .iter()
+                            .filter_map(|paper| paper.id.clone())
+                            .collect::<Vec<_>>(),
+                        Err(err) => {
+                            tracing::warn!(
+                                job_id,
+                                error = %err,
+                                "gagal membaca paper koleksi untuk riwayat"
+                            );
+                            Vec::new()
+                        }
+                    };
+                    if let Err(err) = history::save_history(
+                        &state.db,
+                        history::NewHistory {
+                            kind: "chat".to_string(),
+                            collection_id: Some(request.collection_id.clone()),
+                            question: response.question.clone(),
+                            answer: response.answer.clone(),
+                            sources: response.sources.clone(),
+                            filters_json: None,
+                            llm_model: Some(state.config.llm_model.clone()),
+                            embed_model: Some(state.config.embed_model.clone()),
+                            paper_ids,
+                        },
+                    )
+                    .await
+                    {
+                        tracing::warn!(job_id, error = %err, "gagal menyimpan riwayat chat");
+                    }
+                }
                 if let Err(err) =
                     store::finish_job(&state.db, &job_id, "selesai", &result_json).await
                 {

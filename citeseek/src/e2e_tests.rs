@@ -163,6 +163,7 @@ async fn mocked_end_to_end_search_save_upload_chat_and_quote() {
             question: question.to_string(),
             filters: Filters::default(),
             answer_length: None,
+            rerun: false,
         },
     )
     .await;
@@ -220,6 +221,7 @@ async fn mocked_end_to_end_search_save_upload_chat_and_quote() {
             message: question.to_string(),
             history: Vec::new(),
             answer_length: None,
+            rerun: false,
         },
     )
     .await;
@@ -262,6 +264,7 @@ async fn mocked_end_to_end_search_save_upload_chat_and_quote() {
                 answer: "Paper membahas memori kerja.".to_string(),
             }],
             answer_length: None,
+            rerun: false,
         },
     )
     .await;

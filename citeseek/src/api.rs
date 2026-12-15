@@ -1,5 +1,5 @@
 use axum::Json;
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -9,6 +9,8 @@ use crate::AppState;
 use crate::chat::{ChatRequest, run_chat_job};
 use crate::collections::{self, UploadFields};
 use crate::errors::AppError;
+use crate::export::{self, ExportFormat};
+use crate::history;
 use crate::models::Paper;
 use crate::search::{SearchRequest, run_search_job};
 use crate::store;
@@ -299,4 +301,119 @@ pub async fn get_paper_pdf(
         HeaderValue::from_static("inline; filename=\"paper.pdf\""),
     );
     Ok((StatusCode::OK, headers, bytes).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HistoryQuery {
+    pub collection_id: Option<String>,
+    pub kind: Option<String>,
+}
+
+pub async fn list_history(
+    State(state): State<AppState>,
+    Query(params): Query<HistoryQuery>,
+) -> Result<Json<Value>, AppError> {
+    let collection_id = params
+        .collection_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let kind = params
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty());
+    let entries = history::list_history(&state.db, collection_id, kind).await?;
+    let items: Vec<Value> = entries
+        .into_iter()
+        .map(|entry| {
+            let sources: Value = serde_json::from_str(&entry.sources_json)
+                .unwrap_or_else(|_| Value::Array(Vec::new()));
+            let paper_ids: Value = serde_json::from_str(&entry.paper_ids_json)
+                .unwrap_or_else(|_| Value::Array(Vec::new()));
+            let filters: Option<Value> = entry
+                .filters_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str(raw).ok());
+            json!({
+                "id": entry.id,
+                "collection_id": entry.collection_id,
+                "kind": entry.kind,
+                "kind_label": history::kind_label(&entry.kind),
+                "question": entry.question,
+                "answer": entry.answer,
+                "sources": sources,
+                "paper_ids": paper_ids,
+                "filters": filters,
+                "llm_model": entry.llm_model,
+                "embed_model": entry.embed_model,
+                "created_at": entry.created_at,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "entries": items })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExportQuery {
+    pub format: String,
+    pub paper_id: Option<String>,
+    pub collection_id: Option<String>,
+}
+
+pub async fn export_citations(
+    State(state): State<AppState>,
+    Query(params): Query<ExportQuery>,
+) -> Result<Response, AppError> {
+    let format = ExportFormat::parse(&params.format)?;
+    let paper_id = params
+        .paper_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let collection_id = params
+        .collection_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let papers = match (paper_id, collection_id) {
+        (Some(id), None) => {
+            let paper = store::get_paper(&state.db, id)
+                .await?
+                .ok_or_else(|| AppError::NotFound(format!("paper {id} tidak ditemukan")))?;
+            vec![paper]
+        }
+        (None, Some(id)) => {
+            let papers = collections::list_collection_papers(&state.db, id).await?;
+            if papers.is_empty() {
+                return Err(AppError::BadRequest(
+                    "koleksi ini belum memiliki paper untuk diekspor".to_string(),
+                ));
+            }
+            papers
+        }
+        (Some(_), Some(_)) => {
+            return Err(AppError::BadRequest(
+                "pilih salah satu: paper_id atau collection_id".to_string(),
+            ));
+        }
+        (None, None) => {
+            return Err(AppError::BadRequest(
+                "paper_id atau collection_id wajib diisi".to_string(),
+            ));
+        }
+    };
+    let body = export::export_citations(&papers, format);
+    let disposition = HeaderValue::from_static(match format {
+        ExportFormat::Apa => "attachment; filename=\"citations-apa.txt\"",
+        ExportFormat::Ieee => "attachment; filename=\"citations-ieee.txt\"",
+        ExportFormat::Bibtex => "attachment; filename=\"citations.bib\"",
+    });
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    headers.insert(header::CONTENT_DISPOSITION, disposition);
+    Ok((StatusCode::OK, headers, body).into_response())
 }
