@@ -1,6 +1,9 @@
 mod answer;
 mod api;
+mod chat;
+mod collections;
 mod config;
+mod crossref;
 mod db;
 mod embeddings;
 mod errors;
@@ -14,9 +17,13 @@ mod search;
 mod store;
 mod vector;
 
+#[cfg(test)]
+mod e2e_tests;
+
 use std::time::Duration;
 
-use axum::routing::{get, post};
+use axum::extract::DefaultBodyLimit;
+use axum::routing::{delete, get, patch, post};
 use axum::{response::Html, Json, Router};
 use config::Config;
 use embeddings::EmbeddingClient;
@@ -70,6 +77,14 @@ async fn index() -> Html<&'static str> {
     Html(include_str!("../static/index.html"))
 }
 
+async fn chat_page() -> Html<&'static str> {
+    Html(include_str!("../static/chat.html"))
+}
+
+async fn collections_page() -> Html<&'static str> {
+    Html(include_str!("../static/collections.html"))
+}
+
 async fn health() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok" }))
 }
@@ -77,9 +92,31 @@ async fn health() -> Json<serde_json::Value> {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
+        .route("/chat", get(chat_page))
+        .route("/koleksi", get(collections_page))
         .route("/api/health", get(health))
         .route("/api/search", post(api::start_search))
         .route("/api/jobs/{id}", get(api::get_job))
+        .route(
+            "/api/collections",
+            get(api::list_collections).post(api::create_collection),
+        )
+        .route(
+            "/api/collections/{id}",
+            patch(api::rename_collection).delete(api::delete_collection),
+        )
+        .route(
+            "/api/collections/{id}/papers",
+            get(api::list_collection_papers).post(api::save_paper),
+        )
+        .route(
+            "/api/collections/{id}/papers/{paper_id}",
+            delete(api::remove_paper),
+        )
+        .route("/api/collections/{id}/upload", post(api::upload_paper))
+        .route("/api/chat", post(api::start_chat))
+        .route("/api/papers/{id}/pdf", get(api::get_paper_pdf))
+        .layer(DefaultBodyLimit::max(60 * 1024 * 1024))
         .with_state(state)
 }
 

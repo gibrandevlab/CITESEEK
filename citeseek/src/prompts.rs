@@ -92,6 +92,17 @@ Text:
 {text}
 "#;
 
+pub const FOLLOWUP_REWRITE_PROMPT: &str = r#"Rewrite the user's follow-up message into a standalone research question.
+Use the previous conversation only to resolve pronouns, references, and missing
+context. Do not answer the question. Do not add facts that are not in the
+conversation. Return only the standalone question, with no quotes or markdown.
+
+Previous conversation:
+{history}
+
+Follow-up message: {question}
+"#;
+
 pub fn fill_query_expansion_prompt(n_queries: usize, question: &str) -> String {
     QUERY_EXPANSION_PROMPT
         .replace("{n_queries}", &n_queries.to_string())
@@ -121,6 +132,12 @@ pub fn fill_answer_prompt(question: &str, context: &str, answer_length: &str) ->
 
 pub fn fill_metadata_extraction_prompt(text: &str) -> String {
     METADATA_EXTRACTION_PROMPT.replace("{text}", text)
+}
+
+pub fn fill_followup_prompt(history: &str, question: &str) -> String {
+    FOLLOWUP_REWRITE_PROMPT
+        .replace("{history}", history)
+        .replace("{question}", question)
 }
 
 #[cfg(test)]
@@ -175,5 +192,14 @@ mod tests {
     #[test]
     fn no_evidence_message_is_indonesian() {
         assert!(NO_EVIDENCE_MESSAGE.contains("tidak ditemukan"));
+    }
+
+    #[test]
+    fn followup_prompt_fills_history_and_question() {
+        let filled = fill_followup_prompt("T: kafein? J: meningkatkan memori.", "Bagaimana dosisnya?");
+        assert!(!filled.contains("{history}"));
+        assert!(!filled.contains("{question}"));
+        assert!(filled.contains("T: kafein?"));
+        assert!(filled.contains("Bagaimana dosisnya?"));
     }
 }

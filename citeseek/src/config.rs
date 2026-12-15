@@ -12,6 +12,7 @@ pub struct Config {
     pub contact_email: String,
     pub openalex_api_key: String,
     pub openalex_base_url: String,
+    pub crossref_base_url: String,
     pub openrouter_api_keys: Vec<String>,
     pub semantic_scholar_api_key: String,
     pub ncbi_api_key: String,
@@ -49,6 +50,7 @@ impl Config {
             contact_email: get("CONTACT_EMAIL", ""),
             openalex_api_key: get("OPENALEX_API_KEY", ""),
             openalex_base_url: get("OPENALEX_BASE_URL", "https://api.openalex.org"),
+            crossref_base_url: get("CROSSREF_BASE_URL", "https://api.crossref.org"),
             openrouter_api_keys: lookup("OPENROUTER_API_KEYS")
                 .map(|value| parse_api_keys(&value))
                 .unwrap_or_default(),

@@ -19,7 +19,7 @@ pub struct StoredChunk {
     pub vector: Vec<f32>,
 }
 
-fn paper_from_row(row: &sqlx::mysql::MySqlRow) -> Result<Paper, AppError> {
+pub(crate) fn paper_from_row(row: &sqlx::mysql::MySqlRow) -> Result<Paper, AppError> {
     let authors_raw: String = row.try_get("authors")?;
     let authors: Vec<String> = serde_json::from_str(&authors_raw).unwrap_or_default();
     let source_raw: String = row.try_get("source")?;
@@ -54,6 +54,19 @@ pub async fn get_paper(pool: &MySqlPool, paper_id: &str) -> Result<Option<Paper>
         Some(row) => Ok(Some(paper_from_row(&row)?)),
         None => Ok(None),
     }
+}
+
+/// Find the local id of a paper already stored with this normalized DOI.
+pub async fn find_paper_id_by_doi(
+    pool: &MySqlPool,
+    doi: &str,
+) -> Result<Option<String>, AppError> {
+    let id: Option<String> =
+        sqlx::query_scalar("SELECT id FROM papers WHERE LOWER(doi) = LOWER(?) LIMIT 1")
+            .bind(doi)
+            .fetch_optional(pool)
+            .await?;
+    Ok(id)
 }
 
 pub async fn upsert_paper(pool: &MySqlPool, paper: &Paper) -> Result<(), AppError> {

@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat — CiteSeek</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; padding: 1.5rem; max-width: 960px; margin-inline: auto; line-height: 1.5; }
+    h1 { margin-top: 0; }
+    nav { display: flex; gap: 1rem; margin-bottom: 1rem; }
+    nav a { font-weight: 600; }
+    form { display: grid; gap: .6rem; margin-bottom: 1.5rem; }
+    textarea { min-height: 5rem; font: inherit; padding: .6rem; }
+    .row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+    button { font: inherit; padding: .4rem .8rem; cursor: pointer; }
+    select { font: inherit; padding: .35rem; }
+    .card { border: 1px solid #8886; border-radius: .5rem; padding: .8rem 1rem; margin-bottom: .8rem; }
+    .muted { opacity: .75; font-size: .9rem; }
+    .warnings { color: #b45309; }
+    .error { color: #b91c1c; }
+    pre.answer { white-space: pre-wrap; font: inherit; background: #8881; padding: .8rem; border-radius: .5rem; }
+    a { word-break: break-word; }
+    .citation { margin: .2rem .2rem .2rem 0; }
+    #quote-panel { position: fixed; top: 0; right: 0; width: min(46rem, 100vw); height: 100vh; overflow: auto; background: Canvas; color: CanvasText; border-left: 2px solid #8886; padding: 1rem; box-sizing: border-box; z-index: 10; }
+    #quote-panel canvas { max-width: 100%; border: 1px solid #8886; }
+    .panel-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="/">Cari</a>
+    <a href="/chat">Chat</a>
+    <a href="/koleksi">Koleksi</a>
+  </nav>
+  <main>
+    <h1>Chat dengan koleksi</h1>
+    <p>Pilih satu koleksi; jawaban hanya memakai paper di koleksi itu.</p>
+    <div class="row">
+      <label for="collection">Koleksi <select id="collection"></select></label>
+      <span id="collection-status" class="muted"></span>
+    </div>
+    <form id="chat-form">
+      <label for="message">Pesan</label>
+      <textarea id="message" required placeholder="Tanyakan sesuatu tentang paper di koleksi ini"></textarea>
+      <div class="row">
+        <button type="submit" id="send-button">Kirim</button>
+        <span id="progress" class="muted"></span>
+      </div>
+    </form>
+    <p id="error" class="error"></p>
+    <section>
+      <h2>Percakapan</h2>
+      <div id="conversation"></div>
+    </section>
+    <section>
+      <h2>Sumber</h2>
+      <div id="sources"></div>
+    </section>
+  </main>
+  <aside id="quote-panel" hidden>
+    <div class="panel-header">
+      <strong id="quote-title">Kutipan</strong>
+      <button type="button" id="quote-close">Tutup</button>
+    </div>
+    <p id="quote-meta" class="muted"></p>
+    <pre class="answer" id="quote-text"></pre>
+    <p id="quote-message" class="muted"></p>
+    <canvas id="quote-canvas"></canvas>
+  </aside>
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script>
+    if (window.pdfjsLib) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+    }
+  </script>
+  <script>
+    const collectionSelect = document.getElementById("collection");
+    const collectionStatus = document.getElementById("collection-status");
+    const form = document.getElementById("chat-form");
+    const messageEl = document.getElementById("message");
+    const sendButton = document.getElementById("send-button");
+    const progressEl = document.getElementById("progress");
+    const errorEl = document.getElementById("error");
+    const conversationEl = document.getElementById("conversation");
+    const sourcesEl = document.getElementById("sources");
+    const quotePanel = document.getElementById("quote-panel");
+    const quoteTitle = document.getElementById("quote-title");
+    const quoteMeta = document.getElementById("quote-meta");
+    const quoteText = document.getElementById("quote-text");
+    const quoteMessage = document.getElementById("quote-message");
+    const quoteCanvas = document.getElementById("quote-canvas");
+    const turns = [];
+    let collections = [];
+    let quoteToken = 0;
+
+    function clear(node) {
+      while (node.firstChild) node.removeChild(node.firstChild);
+    }
+
+    function el(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      if (className) node.className = className;
+      return node;
+    }
+
+    function renderWarnings(node, warnings) {
+      clear(node);
+      for (const warning of warnings || []) {
+        node.appendChild(el("p", warning));
+      }
+    }
+
+    async function loadCollections() {
+      const response = await fetch("/api/collections");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Gagal memuat koleksi.");
+      collections = data.collections || [];
+      clear(collectionSelect);
+      for (const collection of collections) {
+        const option = el("option", collection.name);
+        option.value = collection.id;
+        collectionSelect.appendChild(option);
+      }
+      const wanted = new URLSearchParams(window.location.search).get("collection");
+      if (wanted && collections.some((c) => c.id === wanted)) {
+        collectionSelect.value = wanted;
+      }
+      if (collections.length === 0) {
+        collectionStatus.textContent = "Belum ada koleksi. Buat dulu di halaman Koleksi.";
+      }
+    }
+
+    function renderSourceGroups(sources) {
+      clear(sourcesEl);
+      if (!sources || sources.length === 0) {
+        sourcesEl.appendChild(el("p", "Tidak ada sumber yang lolos validasi sitasi.", "muted"));
+        return;
+      }
+      for (const group of sources) {
+        const card = el("div", null, "card");
+        const paper = group.paper || {};
+        card.appendChild(el("strong", paper.title || "(tanpa judul)"));
+        const meta = [paper.journal, paper.year, paper.doi ? "DOI: " + paper.doi : null]
+          .filter(Boolean)
+          .join(" · ");
+        if (meta) card.appendChild(el("div", meta, "muted"));
+        const citations = el("div", null, "row");
+        for (const citation of group.citations || []) {
+          const label = citation.page
+            ? "[" + citation.key + ", hal. " + citation.page + "]"
+            : "[" + citation.key + "]";
+          const button = el(
+            "button",
+            label + (citation.is_abstract ? " (hanya abstrak)" : ""),
+            "citation"
+          );
+          button.type = "button";
+          button.addEventListener("click", () => openQuote(paper, citation));
+          citations.appendChild(button);
+        }
+        card.appendChild(citations);
+        sourcesEl.appendChild(card);
+      }
+    }
+
+    async function openQuote(paper, citation) {
+      quotePanel.hidden = false;
+      const token = ++quoteToken;
+      quoteTitle.textContent = paper.title || "Kutipan";
+      quoteMeta.textContent = citation.page
+        ? "Halaman " + citation.page
+        : citation.is_abstract
+          ? "Sumber hanya abstrak"
+          : "Halaman tidak tersedia";
+      quoteText.textContent = citation.text || "";
+      quoteMessage.textContent = "";
+      quoteCanvas.width = 0;
+      quoteCanvas.height = 0;
+      const pageNumber = citation.page;
+      if (citation.is_abstract || !pageNumber) {
+        quoteMessage.textContent = citation.is_abstract
+          ? "Sumber ini hanya berupa abstrak; tidak ada halaman PDF yang dapat ditampilkan."
+          : "Nomor halaman tidak tersedia untuk kutipan ini.";
+        return;
+      }
+      if (!paper.id) {
+        quoteMessage.textContent = "Paper tidak memiliki id untuk membuka PDF.";
+        return;
+      }
+      if (!window.pdfjsLib) {
+        quoteMessage.textContent = "Pemuat PDF.js tidak tersedia; periksa koneksi ke CDN.";
+        return;
+      }
+      quoteMessage.textContent = "Memuat PDF…";
+      try {
+        const pdf = await window.pdfjsLib.getDocument(
+          "/api/papers/" + encodeURIComponent(paper.id) + "/pdf"
+        ).promise;
+        if (token !== quoteToken) return;
+        const page = await pdf.getPage(pageNumber);
+        if (token !== quoteToken) return;
+        const viewport = page.getViewport({ scale: 1.2 });
+        quoteCanvas.width = Math.floor(viewport.width);
+        quoteCanvas.height = Math.floor(viewport.height);
+        const context = quoteCanvas.getContext("2d");
+        await page.render({ canvasContext: context, viewport }).promise;
+        if (token !== quoteToken) return;
+        quoteMessage.textContent = "Halaman " + pageNumber;
+      } catch (err) {
+        if (token !== quoteToken) return;
+        quoteMessage.textContent =
+          "PDF tidak dapat dimuat: " + (err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    function appendTurn(question, answer, warnings) {
+      const card = el("div", null, "card");
+      card.appendChild(el("div", "Anda", "muted"));
+      card.appendChild(el("p", question));
+      card.appendChild(el("div", "CiteSeek", "muted"));
+      card.appendChild(el("pre", answer, "answer"));
+      const warningBox = el("div", "", "warnings");
+      renderWarnings(warningBox, warnings);
+      card.appendChild(warningBox);
+      conversationEl.appendChild(card);
+    }
+
+    async function pollJob(jobId) {
+      while (true) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const response = await fetch("/api/jobs/" + encodeURIComponent(jobId));
+        const job = await response.json();
+        if (!response.ok) {
+          throw new Error(job.error || "Gagal membaca status job.");
+        }
+        progressEl.textContent = job.message || "";
+        if (job.status === "done") return job.result || {};
+        if (job.status === "failed") {
+          throw new Error(job.error || "Job gagal.");
+        }
+      }
+    }
+
+    collectionSelect.addEventListener("change", () => {
+      turns.length = 0;
+      clear(conversationEl);
+      clear(sourcesEl);
+      errorEl.textContent = "";
+    });
+
+    document.getElementById("quote-close").addEventListener("click", () => {
+      quoteToken += 1;
+      quotePanel.hidden = true;
+    });
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.textContent = "";
+      progressEl.textContent = "Mengirim pesan…";
+      sendButton.disabled = true;
+      try {
+        const message = messageEl.value.trim();
+        if (!message) return;
+        const collectionId = collectionSelect.value;
+        if (!collectionId) {
+          throw new Error("Pilih koleksi terlebih dahulu.");
+        }
+        const history = turns.slice(-3).map((turn) => ({
+          question: turn.question,
+          answer: turn.answer,
+        }));
+        const response = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            collection_id: collectionId,
+            message,
+            history,
+          }),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.error || "Permintaan gagal.");
+        }
+        const result = await pollJob(data.job_id);
+        const question = result.question || message;
+        const answer = result.answer || "";
+        appendTurn(question, answer, result.warnings);
+        turns.push({ question, answer });
+        renderSourceGroups(result.sources);
+        messageEl.value = "";
+        progressEl.textContent = "";
+      } catch (err) {
+        errorEl.textContent = err instanceof Error ? err.message : String(err);
+        progressEl.textContent = "";
+      } finally {
+        sendButton.disabled = false;
+      }
+    });
+
+    loadCollections().catch((err) => {
+      errorEl.textContent = err instanceof Error ? err.message : String(err);
+    });
+  </script>
+</body>
+</html>

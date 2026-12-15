@@ -8,11 +8,14 @@
     :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
     body { margin: 0; padding: 1.5rem; max-width: 960px; margin-inline: auto; line-height: 1.5; }
     h1 { margin-top: 0; }
+    nav { display: flex; gap: 1rem; margin-bottom: 1rem; }
+    nav a { font-weight: 600; }
     form { display: grid; gap: .6rem; margin-bottom: 1.5rem; }
     textarea { min-height: 5rem; font: inherit; padding: .6rem; }
-    .row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
+    .row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
     input[type="number"] { width: 6rem; }
-    button { font: inherit; padding: .5rem 1rem; cursor: pointer; }
+    button { font: inherit; padding: .4rem .8rem; cursor: pointer; }
+    select { font: inherit; padding: .35rem; }
     .card { border: 1px solid #8886; border-radius: .5rem; padding: .8rem 1rem; margin-bottom: .8rem; }
     .badge { display: inline-block; font-size: .78rem; border: 1px solid currentColor; border-radius: 999px; padding: .05rem .5rem; margin-right: .3rem; }
     .muted { opacity: .75; font-size: .9rem; }
@@ -21,9 +24,18 @@
     pre.answer { white-space: pre-wrap; font: inherit; background: #8881; padding: .8rem; border-radius: .5rem; }
     details { margin-top: .4rem; }
     a { word-break: break-word; }
+    .citation { margin: .2rem .2rem .2rem 0; }
+    #quote-panel { position: fixed; top: 0; right: 0; width: min(46rem, 100vw); height: 100vh; overflow: auto; background: Canvas; color: CanvasText; border-left: 2px solid #8886; padding: 1rem; box-sizing: border-box; z-index: 10; }
+    #quote-panel canvas { max-width: 100%; border: 1px solid #8886; }
+    .panel-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
   </style>
 </head>
 <body>
+  <nav>
+    <a href="/">Cari</a>
+    <a href="/chat">Chat</a>
+    <a href="/koleksi">Koleksi</a>
+  </nav>
   <main>
     <h1>CiteSeek</h1>
     <p>Pertanyaan riset dengan jawaban yang bersitasi.</p>
@@ -52,6 +64,23 @@
       <div id="papers"></div>
     </section>
   </main>
+  <aside id="quote-panel" hidden>
+    <div class="panel-header">
+      <strong id="quote-title">Kutipan</strong>
+      <button type="button" id="quote-close">Tutup</button>
+    </div>
+    <p id="quote-meta" class="muted"></p>
+    <pre class="answer" id="quote-text"></pre>
+    <p id="quote-message" class="muted"></p>
+    <canvas id="quote-canvas"></canvas>
+  </aside>
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script>
+    if (window.pdfjsLib) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+    }
+  </script>
   <script>
     const form = document.getElementById("search-form");
     const submitButton = document.getElementById("submit-button");
@@ -62,6 +91,14 @@
     const warningsEl = document.getElementById("warnings");
     const sourcesEl = document.getElementById("sources");
     const papersEl = document.getElementById("papers");
+    const quotePanel = document.getElementById("quote-panel");
+    const quoteTitle = document.getElementById("quote-title");
+    const quoteMeta = document.getElementById("quote-meta");
+    const quoteText = document.getElementById("quote-text");
+    const quoteMessage = document.getElementById("quote-message");
+    const quoteCanvas = document.getElementById("quote-canvas");
+    let collections = [];
+    let quoteToken = 0;
 
     function clear(node) {
       while (node.firstChild) node.removeChild(node.firstChild);
@@ -91,10 +128,102 @@
       }
     }
 
-    function renderWarnings(warnings) {
-      clear(warningsEl);
+    function addCollectionOption(select, collection) {
+      const option = el("option", collection.name);
+      option.value = collection.id;
+      const newOption = select.querySelector('option[value="__new__"]');
+      if (newOption) select.insertBefore(option, newOption);
+      else select.appendChild(option);
+    }
+
+    function fillCollectionSelect(select) {
+      clear(select);
+      for (const collection of collections) addCollectionOption(select, collection);
+      const newOption = el("option", "Koleksi baru…");
+      newOption.value = "__new__";
+      select.appendChild(newOption);
+    }
+
+    async function loadCollections() {
+      const response = await fetch("/api/collections");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Gagal memuat koleksi.");
+      collections = data.collections || [];
+    }
+
+    async function resolveCollection(select) {
+      if (select.value !== "__new__") return select.value || null;
+      const name = window.prompt("Nama koleksi baru:");
+      if (!name || !name.trim()) return null;
+      const response = await fetch("/api/collections", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name.trim() }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Gagal membuat koleksi.");
+      collections.push(data.collection);
+      for (const other of document.querySelectorAll(".collection-select")) {
+        addCollectionOption(other, data.collection);
+      }
+      select.value = data.collection.id;
+      return data.collection.id;
+    }
+
+    function renderWarnings(node, warnings) {
+      clear(node);
       for (const warning of warnings || []) {
-        warningsEl.appendChild(el("p", warning));
+        node.appendChild(el("p", warning));
+      }
+    }
+
+    async function openQuote(paper, citation) {
+      quotePanel.hidden = false;
+      const token = ++quoteToken;
+      quoteTitle.textContent = paper.title || "Kutipan";
+      quoteMeta.textContent = citation.page
+        ? "Halaman " + citation.page
+        : citation.is_abstract
+          ? "Sumber hanya abstrak"
+          : "Halaman tidak tersedia";
+      quoteText.textContent = citation.text || "";
+      quoteMessage.textContent = "";
+      quoteCanvas.width = 0;
+      quoteCanvas.height = 0;
+      const pageNumber = citation.page;
+      if (citation.is_abstract || !pageNumber) {
+        quoteMessage.textContent = citation.is_abstract
+          ? "Sumber ini hanya berupa abstrak; tidak ada halaman PDF yang dapat ditampilkan."
+          : "Nomor halaman tidak tersedia untuk kutipan ini.";
+        return;
+      }
+      if (!paper.id) {
+        quoteMessage.textContent = "Paper tidak memiliki id untuk membuka PDF.";
+        return;
+      }
+      if (!window.pdfjsLib) {
+        quoteMessage.textContent = "Pemuat PDF.js tidak tersedia; periksa koneksi ke CDN.";
+        return;
+      }
+      quoteMessage.textContent = "Memuat PDF…";
+      try {
+        const pdf = await window.pdfjsLib.getDocument(
+          "/api/papers/" + encodeURIComponent(paper.id) + "/pdf"
+        ).promise;
+        if (token !== quoteToken) return;
+        const page = await pdf.getPage(pageNumber);
+        if (token !== quoteToken) return;
+        const viewport = page.getViewport({ scale: 1.2 });
+        quoteCanvas.width = Math.floor(viewport.width);
+        quoteCanvas.height = Math.floor(viewport.height);
+        const context = quoteCanvas.getContext("2d");
+        await page.render({ canvasContext: context, viewport }).promise;
+        if (token !== quoteToken) return;
+        quoteMessage.textContent = "Halaman " + pageNumber;
+      } catch (err) {
+        if (token !== quoteToken) return;
+        quoteMessage.textContent =
+          "PDF tidak dapat dimuat: " + (err instanceof Error ? err.message : String(err));
       }
     }
 
@@ -112,16 +241,21 @@
           .filter(Boolean)
           .join(" · ");
         if (meta) card.appendChild(el("div", meta, "muted"));
+        const citations = el("div", null, "row");
         for (const citation of group.citations || []) {
           const label = citation.page
             ? "[" + citation.key + ", hal. " + citation.page + "]"
             : "[" + citation.key + "]";
-          const details = el("details");
-          const summary = el("summary", label + (citation.is_abstract ? " (hanya abstrak)" : ""));
-          details.appendChild(summary);
-          details.appendChild(el("pre", citation.text || "", "answer"));
-          card.appendChild(details);
+          const button = el(
+            "button",
+            label + (citation.is_abstract ? " (hanya abstrak)" : ""),
+            "citation"
+          );
+          button.type = "button";
+          button.addEventListener("click", () => openQuote(paper, citation));
+          citations.appendChild(button);
         }
+        card.appendChild(citations);
         sourcesEl.appendChild(card);
       }
     }
@@ -158,6 +292,81 @@
           links.appendChild(link);
         }
         card.appendChild(links);
+        const controls = el("div", null, "row");
+        const select = el("select", null, "collection-select");
+        select.setAttribute("aria-label", "Koleksi tujuan");
+        fillCollectionSelect(select);
+        controls.appendChild(select);
+        const status = el("span", "", "muted");
+        if (pdfUrl) {
+          const save = el("button", "Simpan PDF");
+          save.type = "button";
+          save.addEventListener("click", async () => {
+            save.disabled = true;
+            status.textContent = "Menyimpan…";
+            status.className = "muted";
+            try {
+              const collectionId = await resolveCollection(select);
+              if (!collectionId) return;
+              const response = await fetch(
+                "/api/collections/" + encodeURIComponent(collectionId) + "/papers",
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(paper),
+                }
+              );
+              const data = await response.json();
+              if (!response.ok) throw new Error(data.error || "Gagal menyimpan paper.");
+              status.textContent = "Tersimpan di koleksi.";
+            } catch (err) {
+              status.className = "error";
+              status.textContent = err instanceof Error ? err.message : String(err);
+            } finally {
+              save.disabled = false;
+            }
+          });
+          controls.appendChild(save);
+        } else {
+          const upload = el("button", "Upload PDF");
+          upload.type = "button";
+          const fileInput = el("input");
+          fileInput.type = "file";
+          fileInput.accept = "application/pdf";
+          fileInput.hidden = true;
+          upload.addEventListener("click", () => fileInput.click());
+          fileInput.addEventListener("change", async () => {
+            const file = fileInput.files && fileInput.files[0];
+            if (!file) return;
+            upload.disabled = true;
+            status.textContent = "Mengunggah…";
+            status.className = "muted";
+            try {
+              const collectionId = await resolveCollection(select);
+              if (!collectionId) return;
+              const data = new FormData();
+              data.append("file", file);
+              data.append("paper", JSON.stringify(paper));
+              const response = await fetch(
+                "/api/collections/" + encodeURIComponent(collectionId) + "/upload",
+                { method: "POST", body: data }
+              );
+              const result = await response.json();
+              if (!response.ok) throw new Error(result.error || "Gagal mengunggah PDF.");
+              status.textContent = "PDF tersimpan di koleksi.";
+            } catch (err) {
+              status.className = "error";
+              status.textContent = err instanceof Error ? err.message : String(err);
+            } finally {
+              upload.disabled = false;
+              fileInput.value = "";
+            }
+          });
+          controls.appendChild(upload);
+          controls.appendChild(fileInput);
+        }
+        controls.appendChild(status);
+        card.appendChild(controls);
         if (paper.abstract) {
           const details = el("details");
           details.appendChild(el("summary", "Abstrak"));
@@ -170,7 +379,7 @@
 
     function renderResult(result) {
       answerEl.textContent = result.answer || "";
-      renderWarnings(result.warnings);
+      renderWarnings(warningsEl, result.warnings);
       renderSources(result.sources);
       renderPapers(result.papers);
       resultEl.hidden = false;
@@ -194,6 +403,11 @@
         }
       }
     }
+
+    document.getElementById("quote-close").addEventListener("click", () => {
+      quoteToken += 1;
+      quotePanel.hidden = true;
+    });
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -228,6 +442,10 @@
       } finally {
         submitButton.disabled = false;
       }
+    });
+
+    loadCollections().catch((err) => {
+      errorEl.textContent = err instanceof Error ? err.message : String(err);
     });
   </script>
 </body>

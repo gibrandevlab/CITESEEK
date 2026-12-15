@@ -1,9 +1,15 @@
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Multipart, Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::AppState;
+use crate::chat::{ChatRequest, run_chat_job};
+use crate::collections::{self, UploadFields};
 use crate::errors::AppError;
+use crate::models::Paper;
 use crate::search::{SearchRequest, run_search_job};
 use crate::store;
 
@@ -46,4 +52,251 @@ pub async fn get_job(
         "created_at": job.created_at,
         "updated_at": job.updated_at,
     })))
+}
+
+pub async fn list_collections(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, AppError> {
+    let collections = collections::list_collections(&state.db).await?;
+    Ok(Json(json!({ "collections": collections })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NameRequest {
+    pub name: String,
+}
+
+pub async fn create_collection(
+    State(state): State<AppState>,
+    Json(request): Json<NameRequest>,
+) -> Result<Json<Value>, AppError> {
+    let collection = collections::create_collection(&state.db, &request.name).await?;
+    Ok(Json(json!({ "collection": collection })))
+}
+
+pub async fn rename_collection(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<NameRequest>,
+) -> Result<Json<Value>, AppError> {
+    let collection = collections::rename_collection(&state.db, &id, &request.name).await?;
+    Ok(Json(json!({ "collection": collection })))
+}
+
+pub async fn delete_collection(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    collections::delete_collection(&state.db, &id).await?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+pub async fn list_collection_papers(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let papers = collections::list_collection_papers(&state.db, &id).await?;
+    Ok(Json(json!({ "papers": papers })))
+}
+
+pub async fn save_paper(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(paper): Json<Paper>,
+) -> Result<Json<Value>, AppError> {
+    let paper = collections::save_paper_to_collection(&state, &id, paper).await?;
+    Ok(Json(json!({ "paper": paper })))
+}
+
+pub async fn remove_paper(
+    State(state): State<AppState>,
+    Path((id, paper_id)): Path<(String, String)>,
+) -> Result<Json<Value>, AppError> {
+    collections::remove_paper(&state.db, &id, &paper_id).await?;
+    Ok(Json(json!({ "removed": true })))
+}
+
+fn parse_authors(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('[')
+        && let Ok(authors) = serde_json::from_str::<Vec<String>>(trimmed)
+    {
+        return authors
+            .into_iter()
+            .map(|author| author.trim().to_string())
+            .filter(|author| !author.is_empty())
+            .collect();
+    }
+    trimmed
+        .split([',', ';'])
+        .map(|author| author.trim().to_string())
+        .filter(|author| !author.is_empty())
+        .collect()
+}
+
+pub async fn upload_paper(
+    State(state): State<AppState>,
+    Path(collection_id): Path<String>,
+    mut multipart: Multipart,
+) -> Result<Json<Value>, AppError> {
+    let mut fields = UploadFields::default();
+    let mut file_bytes: Option<Vec<u8>> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|err| AppError::BadRequest(format!("form unggah tidak valid: {err}")))?
+    {
+        let name = field.name().unwrap_or_default().to_string();
+        match name.as_str() {
+            "file" => {
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|err| AppError::BadRequest(format!("file unggahan tidak valid: {err}")))?;
+                file_bytes = Some(bytes.to_vec());
+            }
+            "paper" => {
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|err| AppError::BadRequest(format!("field {name} tidak valid: {err}")))?;
+                if !value.trim().is_empty() {
+                    fields.paper = Some(serde_json::from_str(&value).map_err(|err| {
+                        AppError::BadRequest(format!("metadata paper tidak valid: {err}"))
+                    })?);
+                }
+            }
+            "doi" => {
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|err| AppError::BadRequest(format!("field {name} tidak valid: {err}")))?
+                    .trim()
+                    .to_string();
+                if !value.is_empty() {
+                    fields.doi = Some(value);
+                }
+            }
+            "title" => {
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|err| AppError::BadRequest(format!("field {name} tidak valid: {err}")))?
+                    .trim()
+                    .to_string();
+                if !value.is_empty() {
+                    fields.title = Some(value);
+                }
+            }
+            "authors" => {
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|err| AppError::BadRequest(format!("field {name} tidak valid: {err}")))?;
+                let authors = parse_authors(&value);
+                if !authors.is_empty() {
+                    fields.authors = Some(authors);
+                }
+            }
+            "year" => {
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|err| AppError::BadRequest(format!("field {name} tidak valid: {err}")))?
+                    .trim()
+                    .to_string();
+                if !value.is_empty() {
+                    let year = value.parse::<i32>().map_err(|_| {
+                        AppError::BadRequest("tahun harus berupa angka".to_string())
+                    })?;
+                    fields.year = Some(year);
+                }
+            }
+            "journal" => {
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|err| AppError::BadRequest(format!("field {name} tidak valid: {err}")))?
+                    .trim()
+                    .to_string();
+                if !value.is_empty() {
+                    fields.journal = Some(value);
+                }
+            }
+            _ => {}
+        }
+    }
+    let bytes = file_bytes
+        .ok_or_else(|| AppError::BadRequest("field file wajib diisi".to_string()))?;
+    let outcome = collections::upload_pdf_to_collection(&state, &collection_id, fields, &bytes).await?;
+    Ok(Json(json!({
+        "paper": outcome.paper,
+        "warnings": outcome.warnings,
+    })))
+}
+
+pub async fn start_chat(
+    State(state): State<AppState>,
+    Json(request): Json<ChatRequest>,
+) -> Result<Json<Value>, AppError> {
+    if request.message.trim().is_empty() {
+        return Err(AppError::BadRequest(
+            "pesan tidak boleh kosong".to_string(),
+        ));
+    }
+    if request.collection_id.trim().is_empty() {
+        return Err(AppError::BadRequest(
+            "koleksi harus dipilih".to_string(),
+        ));
+    }
+    let job_id = store::create_job(&state.db, "chat").await?;
+    let worker_state = state.clone();
+    let worker_job_id = job_id.clone();
+    tokio::spawn(async move {
+        run_chat_job(worker_state, worker_job_id, request).await;
+    });
+    Ok(Json(json!({ "job_id": job_id })))
+}
+
+fn is_safe_file_hash(value: &str) -> bool {
+    value.len() == 64 && value.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+pub async fn get_paper_pdf(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, AppError> {
+    let paper = store::get_paper(&state.db, &id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("paper {id} tidak ditemukan")))?;
+    if paper.abstract_only {
+        return Err(AppError::NotFound(
+            "paper ini hanya memiliki abstrak; PDF tidak tersedia".to_string(),
+        ));
+    }
+    let hash = paper
+        .file_hash
+        .as_deref()
+        .filter(|hash| is_safe_file_hash(hash))
+        .ok_or_else(|| AppError::NotFound("PDF paper ini tidak tersimpan".to_string()))?;
+    let path = std::path::Path::new(&state.config.data_dir)
+        .join("pdfs")
+        .join(format!("{hash}.pdf"));
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AppError::NotFound("PDF paper ini tidak tersimpan".to_string()));
+        }
+        Err(err) => return Err(AppError::Io(err)),
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/pdf"));
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("inline; filename=\"paper.pdf\""),
+    );
+    Ok((StatusCode::OK, headers, bytes).into_response())
 }

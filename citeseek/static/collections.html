@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Koleksi — CiteSeek</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; padding: 1.5rem; max-width: 960px; margin-inline: auto; line-height: 1.5; }
+    h1 { margin-top: 0; }
+    nav { display: flex; gap: 1rem; margin-bottom: 1rem; }
+    nav a { font-weight: 600; }
+    form { display: grid; gap: .6rem; margin-bottom: 1.5rem; }
+    .row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+    input[type="text"], input[type="number"], input[type="file"] { font: inherit; padding: .35rem; }
+    input[type="number"] { width: 6rem; }
+    button { font: inherit; padding: .4rem .8rem; cursor: pointer; }
+    .card { border: 1px solid #8886; border-radius: .5rem; padding: .8rem 1rem; margin-bottom: .8rem; }
+    .badge { display: inline-block; font-size: .78rem; border: 1px solid currentColor; border-radius: 999px; padding: .05rem .5rem; margin-right: .3rem; }
+    .muted { opacity: .75; font-size: .9rem; }
+    .warnings { color: #b45309; }
+    .error { color: #b91c1c; }
+    a { word-break: break-word; }
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="/">Cari</a>
+    <a href="/chat">Chat</a>
+    <a href="/koleksi">Koleksi</a>
+  </nav>
+  <main>
+    <h1>Koleksi</h1>
+    <p>Buat koleksi topik, simpan atau unggah paper, lalu chat hanya dengan koleksi itu.</p>
+    <p id="error" class="error"></p>
+    <form id="create-form" class="row">
+      <label for="new-name">Nama koleksi baru</label>
+      <input type="text" id="new-name" required placeholder="Contoh: Kafein dan memori">
+      <button type="submit">Buat koleksi</button>
+    </form>
+    <section>
+      <h2>Daftar koleksi</h2>
+      <div id="collections"></div>
+    </section>
+    <section id="detail" hidden>
+      <h2 id="detail-title">Paper</h2>
+      <p id="detail-empty" class="muted" hidden>Koleksi ini belum memiliki paper.</p>
+      <form id="upload-form">
+        <strong>Unggah PDF ke koleksi ini</strong>
+        <div class="row">
+          <label>File PDF <input type="file" id="upload-file" accept="application/pdf" required></label>
+        </div>
+        <div class="row">
+          <label>DOI (opsional) <input type="text" id="upload-doi" placeholder="10.xxxx/xxxxx"></label>
+          <label>Judul <input type="text" id="upload-title"></label>
+        </div>
+        <div class="row">
+          <label>Penulis (pisahkan koma) <input type="text" id="upload-authors"></label>
+          <label>Tahun <input type="number" id="upload-year" min="1800" max="2200"></label>
+          <label>Jurnal <input type="text" id="upload-journal"></label>
+        </div>
+        <p class="muted">Dengan DOI, metadata kosong diisi dari Crossref; kolom yang Anda isi tetap dipakai. Tanpa DOI, isi judul, penulis, dan tahun sendiri.</p>
+        <div class="row">
+          <button type="submit" id="upload-button">Unggah PDF</button>
+          <span id="upload-status" class="muted"></span>
+        </div>
+      </form>
+      <div id="papers"></div>
+    </section>
+  </main>
+  <script>
+    const errorEl = document.getElementById("error");
+    const collectionsEl = document.getElementById("collections");
+    const detailEl = document.getElementById("detail");
+    const detailTitle = document.getElementById("detail-title");
+    const detailEmpty = document.getElementById("detail-empty");
+    const papersEl = document.getElementById("papers");
+    const uploadForm = document.getElementById("upload-form");
+    const uploadStatus = document.getElementById("upload-status");
+    const uploadButton = document.getElementById("upload-button");
+    let collections = [];
+    let selectedId = null;
+
+    function clear(node) {
+      while (node.firstChild) node.removeChild(node.firstChild);
+    }
+
+    function el(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      if (className) node.className = className;
+      return node;
+    }
+
+    function safeHttpUrl(value) {
+      if (!value) return null;
+      try {
+        const url = new URL(value);
+        return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+      } catch {
+        return null;
+      }
+    }
+
+    async function readError(response, fallback) {
+      try {
+        const data = await response.json();
+        return data.error || fallback;
+      } catch {
+        return fallback;
+      }
+    }
+
+    function renderCollections() {
+      clear(collectionsEl);
+      if (collections.length === 0) {
+        collectionsEl.appendChild(el("p", "Belum ada koleksi.", "muted"));
+        return;
+      }
+      for (const collection of collections) {
+        const card = el("div", null, "card");
+        const row = el("div", null, "row");
+        const name = el("strong", collection.name);
+        row.appendChild(name);
+        const open = el("button", "Buka paper");
+        open.type = "button";
+        open.addEventListener("click", () => selectCollection(collection.id));
+        row.appendChild(open);
+        const chat = el("a", "Chat koleksi ini");
+        chat.href = "/chat?collection=" + encodeURIComponent(collection.id);
+        row.appendChild(chat);
+        const rename = el("button", "Ubah nama");
+        rename.type = "button";
+        rename.addEventListener("click", async () => {
+          const nameValue = window.prompt("Nama koleksi baru:", collection.name);
+          if (!nameValue || !nameValue.trim()) return;
+          const response = await fetch("/api/collections/" + encodeURIComponent(collection.id), {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: nameValue.trim() }),
+          });
+          if (!response.ok) {
+            errorEl.textContent = await readError(response, "Gagal mengubah nama koleksi.");
+            return;
+          }
+          await loadCollections();
+        });
+        row.appendChild(rename);
+        const remove = el("button", "Hapus");
+        remove.type = "button";
+        remove.addEventListener("click", async () => {
+          if (!window.confirm("Hapus koleksi \"" + collection.name + "\" beserta tautan paper-nya?")) {
+            return;
+          }
+          const response = await fetch("/api/collections/" + encodeURIComponent(collection.id), {
+            method: "DELETE",
+          });
+          if (!response.ok) {
+            errorEl.textContent = await readError(response, "Gagal menghapus koleksi.");
+            return;
+          }
+          if (selectedId === collection.id) {
+            selectedId = null;
+            detailEl.hidden = true;
+          }
+          await loadCollections();
+        });
+        row.appendChild(remove);
+        card.appendChild(row);
+        collectionsEl.appendChild(card);
+      }
+    }
+
+    async function loadCollections() {
+      const response = await fetch("/api/collections");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Gagal memuat koleksi.");
+      collections = data.collections || [];
+      renderCollections();
+      if (!selectedId) {
+        const wanted = new URLSearchParams(window.location.search).get("collection");
+        if (wanted && collections.some((c) => c.id === wanted)) {
+          await selectCollection(wanted);
+        }
+      }
+    }
+
+    function renderPapers(papers) {
+      clear(papersEl);
+      detailEmpty.hidden = papers.length > 0;
+      for (const paper of papers) {
+        const card = el("div", null, "card");
+        card.appendChild(el("strong", paper.title || "(tanpa judul)"));
+        if (paper.is_preprint) card.appendChild(el("span", "preprint", "badge"));
+        if (paper.abstract_only) card.appendChild(el("span", "hanya abstrak", "badge"));
+        card.appendChild(el("div", (paper.authors || []).join(", "), "muted"));
+        const meta = [paper.journal, paper.year].filter(Boolean).join(" · ");
+        if (meta) card.appendChild(el("div", meta, "muted"));
+        const links = el("div");
+        if (paper.doi) {
+          const doi = el("a", "DOI: " + paper.doi);
+          doi.href = "https://doi.org/" + encodeURI(paper.doi);
+          doi.target = "_blank";
+          doi.rel = "noopener noreferrer";
+          links.appendChild(doi);
+          links.appendChild(document.createTextNode(" "));
+        }
+        if (paper.id && !paper.abstract_only) {
+          const pdf = el("a", "Buka PDF");
+          pdf.href = "/api/papers/" + encodeURIComponent(paper.id) + "/pdf";
+          pdf.target = "_blank";
+          pdf.rel = "noopener noreferrer";
+          links.appendChild(pdf);
+        }
+        card.appendChild(links);
+        const remove = el("button", "Keluarkan dari koleksi");
+        remove.type = "button";
+        remove.addEventListener("click", async () => {
+          if (!selectedId || !paper.id) return;
+          const response = await fetch(
+            "/api/collections/" + encodeURIComponent(selectedId) +
+              "/papers/" + encodeURIComponent(paper.id),
+            { method: "DELETE" }
+          );
+          if (!response.ok) {
+            errorEl.textContent = await readError(response, "Gagal mengeluarkan paper.");
+            return;
+          }
+          await selectCollection(selectedId);
+        });
+        card.appendChild(remove);
+        papersEl.appendChild(card);
+      }
+    }
+
+    async function selectCollection(id) {
+      selectedId = id;
+      const collection = collections.find((c) => c.id === id);
+      detailEl.hidden = false;
+      detailTitle.textContent = collection ? "Paper di " + collection.name : "Paper";
+      const response = await fetch("/api/collections/" + encodeURIComponent(id) + "/papers");
+      if (!response.ok) {
+        errorEl.textContent = await readError(response, "Gagal memuat paper koleksi.");
+        return;
+      }
+      const data = await response.json();
+      renderPapers(data.papers || []);
+    }
+
+    document.getElementById("create-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.textContent = "";
+      const input = document.getElementById("new-name");
+      const response = await fetch("/api/collections", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: input.value.trim() }),
+      });
+      if (!response.ok) {
+        errorEl.textContent = await readError(response, "Gagal membuat koleksi.");
+        return;
+      }
+      const data = await response.json();
+      input.value = "";
+      await loadCollections();
+      await selectCollection(data.collection.id);
+    });
+
+    uploadForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.textContent = "";
+      if (!selectedId) return;
+      const fileInput = document.getElementById("upload-file");
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) {
+        errorEl.textContent = "Pilih file PDF terlebih dahulu.";
+        return;
+      }
+      uploadButton.disabled = true;
+      uploadStatus.className = "muted";
+      uploadStatus.textContent = "Mengunggah dan memproses PDF…";
+      try {
+        const formData = new FormData();
+        formData.append("file", file);
+        const doi = document.getElementById("upload-doi").value.trim();
+        const title = document.getElementById("upload-title").value.trim();
+        const authors = document.getElementById("upload-authors").value.trim();
+        const year = document.getElementById("upload-year").value.trim();
+        const journal = document.getElementById("upload-journal").value.trim();
+        if (doi) formData.append("doi", doi);
+        if (title) formData.append("title", title);
+        if (authors) formData.append("authors", authors);
+        if (year) formData.append("year", year);
+        if (journal) formData.append("journal", journal);
+        const response = await fetch(
+          "/api/collections/" + encodeURIComponent(selectedId) + "/upload",
+          { method: "POST", body: formData }
+        );
+        if (!response.ok) {
+          uploadStatus.className = "error";
+          uploadStatus.textContent = await readError(response, "Gagal mengunggah PDF.");
+          return;
+        }
+        const data = await response.json();
+        uploadStatus.className = "muted";
+        uploadStatus.textContent =
+          "Berhasil diunggah." + ((data.warnings || []).length ? " " + data.warnings.join("; ") : "");
+        uploadForm.reset();
+        await loadCollections();
+        await selectCollection(selectedId);
+      } catch (err) {
+        uploadStatus.className = "error";
+        uploadStatus.textContent = err instanceof Error ? err.message : String(err);
+      } finally {
+        uploadButton.disabled = false;
+      }
+    });
+
+    loadCollections().catch((err) => {
+      errorEl.textContent = err instanceof Error ? err.message : String(err);
+    });
+  </script>
+</body>
+</html>
