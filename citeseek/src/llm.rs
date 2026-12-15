@@ -1,0 +1,530 @@
+#![allow(dead_code)] // Wired into search/answer endpoints in later milestones.
+
+use std::cmp::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::Value;
+use tokio::sync::Semaphore;
+
+use crate::errors::AppError;
+use crate::models::Paper;
+use crate::prompts::{fill_paper_select_prompt, fill_query_expansion_prompt};
+
+const MAX_LLM_CONCURRENCY: usize = 3;
+const LLM_TIMEOUT: Duration = Duration::from_secs(180);
+const MAX_ABSTRACT_CHARS: usize = 1200;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+impl ChatMessage {
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: "system".to_string(),
+            content: content.into(),
+        }
+    }
+
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: "user".to_string(),
+            content: content.into(),
+        }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: "assistant".to_string(),
+            content: content.into(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ChatRequest<'a> {
+    model: &'a str,
+    messages: &'a [ChatMessage],
+    temperature: u8,
+}
+
+#[derive(serde::Deserialize)]
+struct ChatResponse {
+    #[serde(default)]
+    choices: Vec<Choice>,
+}
+
+#[derive(serde::Deserialize)]
+struct Choice {
+    message: ChoiceMessage,
+}
+
+#[derive(serde::Deserialize)]
+struct ChoiceMessage {
+    content: Option<String>,
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        text.chars().take(max).collect()
+    }
+}
+
+/// Client for an OpenAI-compatible `/chat/completions` endpoint. Calls are
+/// capped at three concurrent requests.
+#[derive(Clone)]
+pub struct LlmClient {
+    http: reqwest::Client,
+    base_url: String,
+    api_key: String,
+    model: String,
+    semaphore: Arc<Semaphore>,
+}
+
+impl LlmClient {
+    pub fn new(
+        base_url: impl Into<String>,
+        api_key: impl Into<String>,
+        model: impl Into<String>,
+    ) -> Result<Self, AppError> {
+        let http = reqwest::Client::builder()
+            .timeout(LLM_TIMEOUT)
+            .user_agent("CiteSeek/0.1")
+            .build()
+            .map_err(|err| AppError::Internal(format!("gagal membuat HTTP client: {err}")))?;
+        Ok(Self {
+            http,
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            api_key: api_key.into(),
+            model: model.into(),
+            semaphore: Arc::new(Semaphore::new(MAX_LLM_CONCURRENCY)),
+        })
+    }
+
+    pub async fn chat(&self, messages: &[ChatMessage]) -> Result<String, AppError> {
+        let permit = self
+            .semaphore
+            .acquire()
+            .await
+            .map_err(|err| AppError::Internal(format!("semaphore LLM tertutup: {err}")))?;
+        let request = ChatRequest {
+            model: &self.model,
+            messages,
+            temperature: 0,
+        };
+        let url = format!("{}/chat/completions", self.base_url);
+        let mut builder = self.http.post(&url).json(&request);
+        if !self.api_key.trim().is_empty() {
+            builder = builder.bearer_auth(self.api_key.trim());
+        }
+        let response = builder
+            .send()
+            .await
+            .map_err(|err| AppError::External(format!("LLM gagal dihubungi: {err}")))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(AppError::External(format!(
+                "LLM HTTP {status}: {}",
+                truncate_chars(&body, 300)
+            )));
+        }
+        let parsed = response
+            .json::<ChatResponse>()
+            .await
+            .map_err(|err| AppError::InvalidResponse(format!("LLM JSON respons: {err}")))?;
+        drop(permit);
+        let content = parsed
+            .choices
+            .into_iter()
+            .next()
+            .and_then(|choice| choice.message.content)
+            .unwrap_or_default();
+        let content = content.trim().to_string();
+        if content.is_empty() {
+            return Err(AppError::InvalidResponse(
+                "LLM mengembalikan konten kosong".to_string(),
+            ));
+        }
+        Ok(content)
+    }
+
+    async fn chat_json_with_repair(&self, messages: &[ChatMessage]) -> Result<Value, AppError> {
+        let raw = self.chat(messages).await?;
+        if let Ok(value) = parse_json_value(&raw) {
+            return Ok(value);
+        }
+        let mut repair_messages = messages.to_vec();
+        repair_messages.push(ChatMessage::assistant(raw));
+        repair_messages.push(ChatMessage::user(
+            "Your previous response was not valid JSON. Reply with ONLY the corrected JSON, with \
+             no markdown fences or extra text.",
+        ));
+        let repaired = self.chat(&repair_messages).await?;
+        parse_json_value(&repaired)
+    }
+
+    /// Expand a question into 3-5 search queries, requesting JSON.
+    pub async fn expand_queries(
+        &self,
+        question: &str,
+        n_queries: usize,
+    ) -> Result<Vec<String>, AppError> {
+        let n_queries = n_queries.clamp(3, 5);
+        let messages = vec![ChatMessage::user(fill_query_expansion_prompt(
+            n_queries, question,
+        ))];
+        let value = self.chat_json_with_repair(&messages).await?;
+        let array = value.as_array().ok_or_else(|| {
+            AppError::InvalidResponse("query expansion bukan array JSON".to_string())
+        })?;
+        let mut queries: Vec<String> = array
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|query| !query.is_empty())
+            .map(str::to_string)
+            .collect();
+        queries.truncate(n_queries);
+        if queries.is_empty() {
+            return Err(AppError::InvalidResponse(
+                "query expansion tidak berisi query".to_string(),
+            ));
+        }
+        Ok(queries)
+    }
+
+    /// Rerank candidate papers with PAPER_SELECT_PROMPT, keeping at most
+    /// `max_select` valid candidates ordered by relevance.
+    pub async fn rerank_papers(
+        &self,
+        question: &str,
+        candidates: &[Paper],
+        max_select: usize,
+    ) -> Result<Vec<Paper>, AppError> {
+        if candidates.is_empty() || max_select == 0 {
+            return Ok(Vec::new());
+        }
+        let formatted = format_candidates(candidates);
+        let messages = vec![ChatMessage::user(fill_paper_select_prompt(
+            max_select,
+            question,
+            &formatted,
+        ))];
+        let value = self.chat_json_with_repair(&messages).await?;
+        let selected = value
+            .get("selected")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                AppError::InvalidResponse("rerank tidak memiliki array selected".to_string())
+            })?;
+
+        let mut picks: Vec<(f64, usize, usize)> = Vec::new();
+        let mut seen: Vec<usize> = Vec::new();
+        for (order, item) in selected.iter().enumerate() {
+            let key = item.get("key").and_then(Value::as_str).unwrap_or_default();
+            let Some(index) = parse_candidate_key(key) else {
+                continue;
+            };
+            if index >= candidates.len() || seen.contains(&index) {
+                continue;
+            }
+            seen.push(index);
+            let relevance = item
+                .get("relevance")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, 10.0);
+            picks.push((relevance, order, index));
+        }
+        picks.sort_by(|left, right| {
+            right
+                .0
+                .partial_cmp(&left.0)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| left.1.cmp(&right.1))
+        });
+        picks.truncate(max_select);
+        Ok(picks
+            .into_iter()
+            .map(|(_, _, index)| candidates[index].clone())
+            .collect())
+    }
+}
+
+fn parse_candidate_key(key: &str) -> Option<usize> {
+    let trimmed = key.trim();
+    let digits = trimmed
+        .strip_prefix('P')
+        .or_else(|| trimmed.strip_prefix('p'))?;
+    let number: usize = digits.parse().ok()?;
+    number.checked_sub(1)
+}
+
+fn format_candidates(candidates: &[Paper]) -> String {
+    let mut out = String::new();
+    for (index, paper) in candidates.iter().enumerate() {
+        let abstract_text = paper
+            .abstract_text
+            .as_deref()
+            .map(|text| truncate_chars(text, MAX_ABSTRACT_CHARS))
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| "(tidak ada abstrak)".to_string());
+        let authors = if paper.authors.is_empty() {
+            "-".to_string()
+        } else {
+            paper.authors.join(", ")
+        };
+        let journal = paper.journal.as_deref().unwrap_or("-");
+        let year = paper
+            .year
+            .map(|year| year.to_string())
+            .unwrap_or_else(|| "-".to_string());
+        let citations = paper
+            .cited_by_count
+            .map(|count| count.to_string())
+            .unwrap_or_else(|| "-".to_string());
+        out.push_str(&format!(
+            "P{} | Title: {}\nAuthors: {}\nJournal: {}\nYear: {}\nCitations: {}\nAbstract: {}\n\n",
+            index + 1,
+            paper.title,
+            authors,
+            journal,
+            year,
+            citations,
+            abstract_text
+        ));
+    }
+    out
+}
+
+fn strip_code_fences(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix("```") else {
+        return trimmed.to_string();
+    };
+    let body = rest
+        .find('\n')
+        .map(|index| &rest[index + 1..])
+        .unwrap_or_default();
+    let body = body.trim_end();
+    body.strip_suffix("```").unwrap_or(body).trim().to_string()
+}
+
+/// Parse model JSON defensively: strip markdown fences first, then fall back to
+/// the outermost JSON object/array embedded in surrounding text.
+pub fn parse_json_value(raw: &str) -> Result<Value, AppError> {
+    let cleaned = strip_code_fences(raw);
+    if let Ok(value) = serde_json::from_str::<Value>(&cleaned) {
+        return Ok(value);
+    }
+    let start = [cleaned.find('{'), cleaned.find('[')]
+        .into_iter()
+        .flatten()
+        .min();
+    let end = [cleaned.rfind('}'), cleaned.rfind(']')]
+        .into_iter()
+        .flatten()
+        .max();
+    if let (Some(start), Some(end)) = (start, end)
+        && end > start
+        && let Ok(value) = serde_json::from_str::<Value>(&cleaned[start..=end])
+    {
+        return Ok(value);
+    }
+    Err(AppError::InvalidResponse(format!(
+        "JSON dari LLM tidak valid: {}",
+        truncate_chars(&cleaned, 120)
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::Source;
+    use serde_json::json;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn completion(content: &str) -> serde_json::Value {
+        json!({
+            "choices": [{
+                "message": {"role": "assistant", "content": content}
+            }]
+        })
+    }
+
+    fn paper(title: &str) -> Paper {
+        Paper {
+            title: title.to_string(),
+            source: Source::OpenAlex,
+            ..Paper::default()
+        }
+    }
+
+    #[test]
+    fn parse_json_strips_fences_and_surrounding_text() {
+        assert_eq!(
+            parse_json_value("```json\n{\"a\": 1}\n```").expect("parses"),
+            json!({"a": 1})
+        );
+        assert_eq!(
+            parse_json_value("Here: {\"a\": 2} done").expect("parses"),
+            json!({"a": 2})
+        );
+        assert!(parse_json_value("not json at all").is_err());
+    }
+
+    #[tokio::test]
+    async fn expand_queries_sends_prompt_and_parses_fenced_json() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .and(header("authorization", "Bearer test-key"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(completion("```json\n[\"q1\", \"q2\", \"q3\", \"q4\"]\n```")),
+            )
+            .mount(&server)
+            .await;
+
+        let client = LlmClient::new(server.uri(), "test-key", "test-model").expect("client");
+        let queries = client
+            .expand_queries("Does caffeine help?", 4)
+            .await
+            .expect("expands");
+        assert_eq!(queries, vec!["q1", "q2", "q3", "q4"]);
+
+        let requests = server.received_requests().await.expect("requests");
+        assert_eq!(requests.len(), 1);
+        let body: Value = serde_json::from_slice(&requests[0].body).expect("request JSON");
+        assert_eq!(body["model"], "test-model");
+        assert_eq!(body["temperature"], 0);
+        let prompt = body["messages"][0]["content"].as_str().expect("prompt");
+        assert!(prompt.contains("Question: Does caffeine help?"));
+        assert!(prompt.contains("4 diverse search queries"));
+    }
+
+    #[tokio::test]
+    async fn expand_queries_repairs_invalid_json_once() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(completion("not json")))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(completion("[\"alpha\", \"beta\", \"gamma\"]")),
+            )
+            .mount(&server)
+            .await;
+
+        let client = LlmClient::new(server.uri(), "", "test-model").expect("client");
+        let queries = client
+            .expand_queries("question", 3)
+            .await
+            .expect("repair succeeds");
+        assert_eq!(queries, vec!["alpha", "beta", "gamma"]);
+
+        let requests = server.received_requests().await.expect("requests");
+        assert_eq!(requests.len(), 2);
+        let second: Value = serde_json::from_slice(&requests[1].body).expect("request JSON");
+        let messages = second["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[2]["role"], "user");
+    }
+
+    #[tokio::test]
+    async fn expand_queries_fails_after_failed_repair() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(completion("still not json")))
+            .mount(&server)
+            .await;
+
+        let client = LlmClient::new(server.uri(), "", "test-model").expect("client");
+        let error = client
+            .expand_queries("question", 3)
+            .await
+            .expect_err("invalid after repair");
+        assert!(matches!(error, AppError::InvalidResponse(_)));
+        let requests = server.received_requests().await.expect("requests");
+        assert_eq!(requests.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn rerank_orders_by_relevance_and_limits_selection() {
+        let server = MockServer::start().await;
+        let response = json!({
+            "selected": [
+                {"key": "P2", "relevance": 9, "reason": "best"},
+                {"key": "P9", "relevance": 10, "reason": "unknown"},
+                {"key": "P1", "relevance": 7, "reason": "ok"},
+                {"key": "P2", "relevance": 10, "reason": "duplicate"},
+                {"key": "P3", "relevance": 8, "reason": "good"}
+            ]
+        });
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(completion(&response.to_string())))
+            .mount(&server)
+            .await;
+
+        let client = LlmClient::new(server.uri(), "", "test-model").expect("client");
+        let candidates = vec![paper("One"), paper("Two"), paper("Three")];
+        let selected = client
+            .rerank_papers("question", &candidates, 2)
+            .await
+            .expect("reranks");
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0].title, "Two");
+        assert_eq!(selected[1].title, "Three");
+
+        let requests = server.received_requests().await.expect("requests");
+        let body: Value = serde_json::from_slice(&requests[0].body).expect("request JSON");
+        let prompt = body["messages"][0]["content"].as_str().expect("prompt");
+        assert!(prompt.contains("Select at most 2 papers"));
+        assert!(prompt.contains("P1 | Title: One"));
+        assert!(prompt.contains("P3 | Title: Three"));
+    }
+
+    #[tokio::test]
+    async fn rerank_empty_input_skips_llm_call() {
+        let server = MockServer::start().await;
+        let client = LlmClient::new(server.uri(), "", "test-model").expect("client");
+        let selected = client
+            .rerank_papers("question", &[], 5)
+            .await
+            .expect("no candidates");
+        assert!(selected.is_empty());
+        assert!(server.received_requests().await.expect("requests").is_empty());
+    }
+
+    #[tokio::test]
+    async fn chat_reports_upstream_error_body() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("server exploded"))
+            .mount(&server)
+            .await;
+        let client = LlmClient::new(server.uri(), "", "test-model").expect("client");
+        let error = client
+            .chat(&[ChatMessage::user("hi")])
+            .await
+            .expect_err("fails");
+        assert!(matches!(error, AppError::External(_)));
+        assert!(error.to_string().contains("500"));
+    }
+}

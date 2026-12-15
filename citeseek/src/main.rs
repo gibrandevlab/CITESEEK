@@ -1,19 +1,22 @@
 mod config;
 mod db;
 mod errors;
+mod llm;
 mod models;
+mod openalex;
+mod papers;
 mod prompts;
 
 use axum::routing::get;
 use axum::{response::Html, Json, Router};
 use config::Config;
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::MySqlPool;
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
-    pub db: SqlitePool,
+    pub db: MySqlPool,
 }
 
 async fn index() -> Html<&'static str> {
@@ -46,7 +49,12 @@ async fn main() -> anyhow::Result<()> {
             "variabel lingkungan belum diisi; fitur LLM tidak akan berjalan"
         );
     }
-    let pool = db::init_db(&config.database_path).await?;
+    if config.database_url.is_empty() {
+        anyhow::bail!(
+            "DATABASE_URL belum diisi; isi .env dengan mysql://USER:PASSWORD@127.0.0.1:3306/citeseek"
+        );
+    }
+    let pool = db::init_db(&config.database_url).await?;
     let bind_addr = config.bind_addr.clone();
     let app = build_router(AppState {
         config,

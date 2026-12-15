@@ -18,6 +18,12 @@ at the right page.
   needed, say why before adding it.
 - Before using a crate API you are unsure of, read its source in
   `~/.cargo/registry` or its generated docs. Do not guess signatures.
+- Database is MySQL 8.0 in the existing Docker container `dev_mysql`
+  (127.0.0.1:3306). Do not create containers and do not touch any database
+  other than `citeseek` and `citeseek_test`. Never run database-creation SQL
+  from code; `citeseek/sql/create_databases.sql` is for the user to run.
+- Use `ON DUPLICATE KEY UPDATE` for upserts (row alias form, MySQL 8.0.19+).
+  Never use `ON CONFLICT` or `RETURNING`.
 
 ### Anti-loop rules
 - Fix the FIRST compiler error, then re-run `cargo check`.
@@ -45,8 +51,12 @@ at the right page.
 - Rust stable, edition 2024, single binary crate.
 - Web: `axum`, `tokio`.
 - HTTP: `reqwest` (json, query, stream).
-- DB: `sqlx` (sqlite, tokio runtime). Use runtime queries (`sqlx::query`),
-  NOT the `query!` macros, so no DATABASE_URL is needed to compile.
+- DB: `sqlx` (`mysql` feature, tokio runtime). Use runtime queries
+  (`sqlx::query`), NOT the `query!` macros, so no DATABASE_URL is needed to
+  compile. Keep the `mysql-rsa` feature enabled so MySQL 8's default
+  `caching_sha2_password` works over plain TCP. Schema is InnoDB + utf8mb4:
+  vectors are `MEDIUMBLOB`, Markdown/text content is `LONGTEXT`, and indexed
+  columns are `VARCHAR` (MySQL indexes need bounded lengths). SQLite is gone.
 - `serde`, `serde_json`, `quick-xml`, `futures`, `thiserror`, `anyhow`,
   `tracing`, `tracing-subscriber`, `dotenvy`, `tempfile`, `uuid`, `sha2`.
   Enable the `multipart` feature of `axum`.
@@ -80,7 +90,7 @@ CONTACT_EMAIL=
 OPENALEX_API_KEY=
 SEMANTIC_SCHOLAR_API_KEY=
 NCBI_API_KEY=
-DATABASE_PATH=citeseek.db
+DATABASE_URL=mysql://USER:PASSWORD@127.0.0.1:3306/citeseek
 DATA_DIR=data
 PYTHON_BIN=python3
 BIND_ADDR=127.0.0.1:8000
@@ -88,6 +98,11 @@ BIND_ADDR=127.0.0.1:8000
 
 API base URLs must be overridable in the config struct so tests can point
 them at `wiremock`.
+
+The user fills `.env` themselves; it is gitignored. The app refuses to start
+without `DATABASE_URL`. Tests force the database name to `citeseek_test`
+(derived from `DATABASE_URL` credentials) so the `citeseek` database is never
+touched; when `DATABASE_URL` is unset the DB-backed tests skip with a message.
 
 ## 3. Prompts
 
@@ -167,8 +182,8 @@ selected or saved papers that have no PDF URL.
    OCR in this MVP.
 4. Chunk inside each page, about 600 words with 75-word overlap, split on
    words, never on byte offsets. Every chunk keeps its page number.
-5. Embed in batches. Store vectors in SQLite as little-endian f32 BLOBs, keyed
-   by file hash + EMBED_MODEL. Never embed the same file twice.
+5. Embed in batches. Store vectors in MySQL as little-endian f32 `MEDIUMBLOB`s,
+   keyed by file hash + EMBED_MODEL. Never embed the same file twice.
 6. Europe PMC XML is an alternative text source: convert it to Markdown, with
    no page numbers and no PDF viewer.
 
@@ -225,7 +240,7 @@ Cosine ranking is plain Rust behind a small `VectorStore` trait.
   unchanged; offer a "jalankan ulang" button.
 - **Per-stage progress:** long tasks return a job id; the page polls
   `GET /api/jobs/{id}` for messages such as "membaca 4 dari 10 paper". Keep
-  job state in SQLite.
+  job state in MySQL.
 - **Comparison table:** pick 2-8 papers in a collection. Columns: metode, data,
   hasil, keterbatasan. Fill them from retrieved chunks of each paper, with
   page numbers; write "tidak disebutkan" when there is no evidence. Export as
@@ -259,7 +274,9 @@ Cosine ranking is plain Rust behind a small `VectorStore` trait.
 - Tests for: abstract reconstruction, dedupe, filters, per-page chunking
   (including non-ASCII text), citation validation and page mapping, collection
   isolation, citation export, and a full run with mocked LLM, embeddings,
-  search, download and converter. No live network or API calls.
+  search, download and converter. No live network or API calls. DB-backed tests
+  use the local MySQL `citeseek_test` database and skip when `DATABASE_URL` is
+  unset.
 - README.md: Python and Ollama setup, env vars, `cargo run`, architecture
   diagram, known limits (paywalled papers are abstract-only unless uploaded,
   no OCR, tables and equations may convert badly).
@@ -267,7 +284,7 @@ Cosine ranking is plain Rust behind a small `VectorStore` trait.
 ## 10. Milestones
 
 1. Skeleton: config, errors, `GET /`. It compiles and runs.
-2. Models, prompts, SQLite schema (including collections).
+2. Models, prompts, MySQL 8 schema (including collections).
 3. OpenAlex, dedupe, filters, tests.
 4. LLM client, query expansion, rerank.
 5. Ingestion: download, upload, converter, chunking, embeddings, VectorStore.

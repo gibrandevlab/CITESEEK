@@ -11,9 +11,10 @@ pub struct Config {
     pub embed_model: String,
     pub contact_email: String,
     pub openalex_api_key: String,
+    pub openalex_base_url: String,
     pub semantic_scholar_api_key: String,
     pub ncbi_api_key: String,
-    pub database_path: String,
+    pub database_url: String,
     pub data_dir: String,
     pub python_bin: String,
     pub bind_addr: String,
@@ -46,9 +47,10 @@ impl Config {
             embed_model: get("EMBED_MODEL", "bge-m3"),
             contact_email: get("CONTACT_EMAIL", ""),
             openalex_api_key: get("OPENALEX_API_KEY", ""),
+            openalex_base_url: get("OPENALEX_BASE_URL", "https://api.openalex.org"),
             semantic_scholar_api_key: get("SEMANTIC_SCHOLAR_API_KEY", ""),
             ncbi_api_key: get("NCBI_API_KEY", ""),
-            database_path: get("DATABASE_PATH", "citeseek.db"),
+            database_url: get("DATABASE_URL", ""),
             data_dir: get("DATA_DIR", "data"),
             python_bin: get("PYTHON_BIN", "python3"),
             bind_addr: get("BIND_ADDR", "127.0.0.1:8000"),
@@ -80,9 +82,10 @@ mod tests {
         let config = Config::from_lookup(|_| None);
         assert_eq!(config.bind_addr, "127.0.0.1:8000");
         assert_eq!(config.embed_model, "bge-m3");
-        assert_eq!(config.database_path, "citeseek.db");
+        assert_eq!(config.database_url, "");
         assert_eq!(config.data_dir, "data");
         assert_eq!(config.python_bin, "python3");
+        assert_eq!(config.openalex_base_url, "https://api.openalex.org");
     }
 
     #[test]

@@ -20,6 +20,10 @@ pub enum AppError {
     BadRequest(String),
     #[error("kesalahan internal: {0}")]
     Internal(String),
+    #[error("layanan eksternal gagal: {0}")]
+    External(String),
+    #[error("respons layanan eksternal tidak valid: {0}")]
+    InvalidResponse(String),
 }
 
 impl IntoResponse for AppError {
@@ -29,6 +33,7 @@ impl IntoResponse for AppError {
             AppError::Database(_) | AppError::Io(_) | AppError::Json(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
+            AppError::External(_) | AppError::InvalidResponse(_) => StatusCode::BAD_GATEWAY,
             AppError::NotFound(_) => StatusCode::NOT_FOUND,
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
         };

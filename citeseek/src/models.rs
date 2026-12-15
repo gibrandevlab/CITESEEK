@@ -70,6 +70,14 @@ pub struct Paper {
     pub file_hash: Option<String>,
 }
 
+impl Paper {
+    pub fn pdf_available(&self) -> bool {
+        self.pdf_url
+            .as_deref()
+            .is_some_and(|url| !url.trim().is_empty())
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Filters {
     pub year_from: Option<i32>,

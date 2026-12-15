@@ -1,133 +1,217 @@
 use std::str::FromStr;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use sqlx::mysql::{MySqlConnectOptions, MySqlPool, MySqlPoolOptions};
 
 use crate::errors::AppError;
 
-pub const SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS papers (
-    id TEXT PRIMARY KEY,
-    title TEXT NOT NULL,
-    authors TEXT NOT NULL DEFAULT '[]',
-    journal TEXT,
-    year INTEGER,
-    doi TEXT,
-    abstract TEXT,
-    pdf_url TEXT,
-    url TEXT,
-    source TEXT NOT NULL,
-    cited_by_count INTEGER,
-    is_preprint INTEGER NOT NULL DEFAULT 0,
-    abstract_only INTEGER NOT NULL DEFAULT 0,
-    file_hash TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_papers_doi ON papers(doi);
-CREATE INDEX IF NOT EXISTS idx_papers_file_hash ON papers(file_hash);
+/// DDL for MySQL 8.0 (InnoDB, utf8mb4). Statements are kept separate because
+/// MySQL has no `CREATE INDEX IF NOT EXISTS`; keys are defined inline with each
+/// table. All indexed columns are VARCHAR, vectors use MEDIUMBLOB, and text
+/// content (Markdown chunks, abstracts, answers) uses LONGTEXT.
+pub const SCHEMA: &[&str] = &[
+    r#"
+CREATE TABLE IF NOT EXISTS `papers` (
+    `id` VARCHAR(255) NOT NULL,
+    `title` TEXT NOT NULL,
+    `authors` LONGTEXT NOT NULL,
+    `journal` VARCHAR(512) NULL,
+    `year` INT NULL,
+    `doi` VARCHAR(255) NULL,
+    `abstract` LONGTEXT NULL,
+    `pdf_url` TEXT NULL,
+    `url` TEXT NULL,
+    `source` VARCHAR(64) NOT NULL,
+    `cited_by_count` INT NULL,
+    `is_preprint` TINYINT(1) NOT NULL DEFAULT 0,
+    `abstract_only` TINYINT(1) NOT NULL DEFAULT 0,
+    `file_hash` VARCHAR(64) NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_papers_doi` (`doi`),
+    KEY `idx_papers_file_hash` (`file_hash`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+"#,
+    r#"
+CREATE TABLE IF NOT EXISTS `collections` (
+    `id` VARCHAR(64) NOT NULL,
+    `name` VARCHAR(255) NOT NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uq_collections_name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+"#,
+    r#"
+CREATE TABLE IF NOT EXISTS `collection_papers` (
+    `collection_id` VARCHAR(64) NOT NULL,
+    `paper_id` VARCHAR(255) NOT NULL,
+    `added_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`collection_id`, `paper_id`),
+    KEY `idx_collection_papers_paper` (`paper_id`),
+    CONSTRAINT `fk_collection_papers_collection`
+        FOREIGN KEY (`collection_id`) REFERENCES `collections` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_collection_papers_paper`
+        FOREIGN KEY (`paper_id`) REFERENCES `papers` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+"#,
+    r#"
+CREATE TABLE IF NOT EXISTS `chunks` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `paper_id` VARCHAR(255) NOT NULL,
+    `page` INT NULL,
+    `chunk_index` BIGINT NOT NULL,
+    `text` LONGTEXT NOT NULL,
+    `is_abstract` TINYINT(1) NOT NULL DEFAULT 0,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uq_chunks_paper_chunk` (`paper_id`, `chunk_index`),
+    CONSTRAINT `fk_chunks_paper`
+        FOREIGN KEY (`paper_id`) REFERENCES `papers` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+"#,
+    r#"
+CREATE TABLE IF NOT EXISTS `embeddings` (
+    `file_hash` VARCHAR(64) NOT NULL,
+    `model` VARCHAR(191) NOT NULL,
+    `chunk_id` BIGINT NOT NULL,
+    `vector` MEDIUMBLOB NOT NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`file_hash`, `model`, `chunk_id`),
+    KEY `idx_embeddings_chunk_id` (`chunk_id`),
+    CONSTRAINT `fk_embeddings_chunk`
+        FOREIGN KEY (`chunk_id`) REFERENCES `chunks` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+"#,
+    r#"
+CREATE TABLE IF NOT EXISTS `jobs` (
+    `id` VARCHAR(64) NOT NULL,
+    `kind` VARCHAR(64) NOT NULL,
+    `status` VARCHAR(32) NOT NULL,
+    `message` TEXT NOT NULL,
+    `error` TEXT NULL,
+    `result_json` LONGTEXT NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+"#,
+    r#"
+CREATE TABLE IF NOT EXISTS `history` (
+    `id` VARCHAR(64) NOT NULL,
+    `collection_id` VARCHAR(64) NULL,
+    `kind` VARCHAR(32) NOT NULL DEFAULT 'search',
+    `question` TEXT NOT NULL,
+    `answer` LONGTEXT NOT NULL,
+    `sources_json` LONGTEXT NOT NULL,
+    `filters_json` TEXT NULL,
+    `llm_model` VARCHAR(191) NULL,
+    `embed_model` VARCHAR(191) NULL,
+    `paper_ids_json` LONGTEXT NOT NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_history_collection` (`collection_id`),
+    CONSTRAINT `fk_history_collection`
+        FOREIGN KEY (`collection_id`) REFERENCES `collections` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+"#,
+];
 
-CREATE TABLE IF NOT EXISTS collections (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
+/// Open a MySQL pool for `database_url` (the database must already exist) and
+/// apply the schema. No database or container is created here.
+pub async fn init_db(database_url: &str) -> Result<MySqlPool, AppError> {
+    let options = MySqlConnectOptions::from_str(database_url)?;
+    init_db_with_options(options).await
+}
 
-CREATE TABLE IF NOT EXISTS collection_papers (
-    collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
-    paper_id TEXT NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
-    added_at TEXT NOT NULL DEFAULT (datetime('now')),
-    PRIMARY KEY (collection_id, paper_id)
-);
-
-CREATE TABLE IF NOT EXISTS chunks (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    paper_id TEXT NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
-    page INTEGER,
-    chunk_index INTEGER NOT NULL,
-    text TEXT NOT NULL,
-    is_abstract INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE (paper_id, chunk_index)
-);
-CREATE INDEX IF NOT EXISTS idx_chunks_paper_id ON chunks(paper_id);
-
-CREATE TABLE IF NOT EXISTS embeddings (
-    file_hash TEXT NOT NULL,
-    model TEXT NOT NULL,
-    chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
-    vector BLOB NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    PRIMARY KEY (file_hash, model, chunk_id)
-);
-CREATE INDEX IF NOT EXISTS idx_embeddings_chunk_id ON embeddings(chunk_id);
-
-CREATE TABLE IF NOT EXISTS jobs (
-    id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL,
-    status TEXT NOT NULL,
-    message TEXT NOT NULL DEFAULT '',
-    error TEXT,
-    result_json TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
-CREATE TABLE IF NOT EXISTS history (
-    id TEXT PRIMARY KEY,
-    collection_id TEXT REFERENCES collections(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL DEFAULT 'search',
-    question TEXT NOT NULL,
-    answer TEXT NOT NULL,
-    sources_json TEXT NOT NULL DEFAULT '[]',
-    filters_json TEXT,
-    llm_model TEXT,
-    embed_model TEXT,
-    paper_ids_json TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_history_collection ON history(collection_id);
-"#;
-
-/// Open (creating if needed) the SQLite database and apply the schema.
-pub async fn init_db(path: &str) -> Result<SqlitePool, AppError> {
-    let options = SqliteConnectOptions::from_str(path)?
-        .create_if_missing(true)
-        .foreign_keys(true);
-    let pool = SqlitePoolOptions::new()
+async fn init_db_with_options(options: MySqlConnectOptions) -> Result<MySqlPool, AppError> {
+    let pool = MySqlPoolOptions::new()
         .max_connections(5)
         .connect_with(options)
         .await?;
-    sqlx::raw_sql(SCHEMA).execute(&pool).await?;
+    for statement in SCHEMA {
+        sqlx::raw_sql(*statement).execute(&pool).await?;
+    }
     Ok(pool)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::init_db;
+    use super::init_db_with_options;
     use sqlx::Row;
+    use sqlx::mysql::{MySqlConnectOptions, MySqlPool};
+    use std::str::FromStr;
+    use std::sync::OnceLock;
+    use tokio::sync::Mutex;
 
-    fn temp_db_path(label: &str) -> std::path::PathBuf {
+    /// Serializes schema access because all DB tests share `citeseek_test`.
+    static DB_TEST_LOCK: Mutex<()> = Mutex::const_new(());
+
+    /// Tests always connect to `citeseek_test`, never to the database named in
+    /// DATABASE_URL. Without DATABASE_URL the DB-backed tests are skipped with
+    /// a message so `cargo test` still works in a fresh checkout.
+    fn database_url() -> Option<String> {
+        static URL: OnceLock<Option<String>> = OnceLock::new();
+        URL.get_or_init(|| {
+            let read = |key: &str| {
+                std::env::var(key)
+                    .ok()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+            };
+            if let Some(url) = read("DATABASE_URL") {
+                return Some(url);
+            }
+            dotenvy::dotenv().ok();
+            read("DATABASE_URL")
+        })
+        .clone()
+    }
+
+    async fn test_pool() -> Option<MySqlPool> {
+        let Some(url) = database_url() else {
+            eprintln!(
+                "tes MySQL dilewati: DATABASE_URL belum diisi; isi citeseek/.env dan buat database citeseek_test"
+            );
+            return None;
+        };
+        let options = MySqlConnectOptions::from_str(&url)
+            .map(|options| options.database("citeseek_test"))
+            .unwrap_or_else(|err| panic!("DATABASE_URL tidak valid: {err}"));
+        let pool = init_db_with_options(options)
+            .await
+            .unwrap_or_else(|err| {
+                panic!(
+                    "gagal menyiapkan database citeseek_test: {err}; buat database itu dulu dengan sql/create_databases.sql"
+                )
+            });
+        Some(pool)
+    }
+
+    fn unique_suffix() -> String {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
-        std::env::temp_dir().join(format!("citeseek-{label}-{}-{nanos}.db", std::process::id()))
+        format!("{}-{nanos}", std::process::id())
     }
 
     #[tokio::test]
     async fn schema_creates_expected_tables() {
-        let path = temp_db_path("schema");
-        let pool = init_db(path.to_str().unwrap()).await.unwrap();
+        let _guard = DB_TEST_LOCK.lock().await;
+        let Some(pool) = test_pool().await else {
+            return;
+        };
         let rows = sqlx::query(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            "SELECT TABLE_NAME FROM information_schema.tables \
+             WHERE table_schema = DATABASE() AND table_name NOT LIKE '\\_%'",
         )
         .fetch_all(&pool)
         .await
         .unwrap();
         let mut tables: Vec<String> = rows
             .into_iter()
-            .map(|row| row.get::<String, _>("name"))
+            .map(|row| row.get::<String, _>("TABLE_NAME"))
             .collect();
         tables.sort();
         assert_eq!(
@@ -143,35 +227,92 @@ mod tests {
             ]
         );
         pool.close().await;
-        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]
     async fn deleting_paper_removes_collection_link() {
-        let path = temp_db_path("cascade");
-        let pool = init_db(path.to_str().unwrap()).await.unwrap();
-        sqlx::query("INSERT INTO papers (id, title, source) VALUES ('p1', 'T', 'openalex')")
+        let _guard = DB_TEST_LOCK.lock().await;
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let suffix = unique_suffix();
+        let paper_id = format!("p-{suffix}");
+        let collection_id = format!("c-{suffix}");
+        let collection_name = format!("Topik {suffix}");
+        sqlx::query(
+            "INSERT INTO papers (id, title, authors, source) VALUES (?, 'T', '[]', 'openalex')",
+        )
+        .bind(&paper_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO collections (id, name) VALUES (?, ?)")
+            .bind(&collection_id)
+            .bind(&collection_name)
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO collections (id, name) VALUES ('c1', 'Topik')")
+        sqlx::query("INSERT INTO collection_papers (collection_id, paper_id) VALUES (?, ?)")
+            .bind(&collection_id)
+            .bind(&paper_id)
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO collection_papers (collection_id, paper_id) VALUES ('c1', 'p1')")
+        sqlx::query("DELETE FROM papers WHERE id = ?")
+            .bind(&paper_id)
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM papers WHERE id = 'p1'")
+        let count: i64 = sqlx::query_scalar(
+            "SELECT CAST(COUNT(*) AS SIGNED) FROM collection_papers WHERE collection_id = ?",
+        )
+        .bind(&collection_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 0);
+        sqlx::query("DELETE FROM collections WHERE id = ?")
+            .bind(&collection_id)
             .execute(&pool)
             .await
             .unwrap();
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM collection_papers")
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn upsert_uses_on_duplicate_key_update() {
+        let _guard = DB_TEST_LOCK.lock().await;
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let suffix = unique_suffix();
+        let paper_id = format!("u-{suffix}");
+        sqlx::query(
+            "INSERT INTO papers (id, title, authors, source) VALUES (?, 'A', '[]', 'openalex')",
+        )
+        .bind(&paper_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO papers (id, title, authors, source) VALUES (?, 'B', '[]', 'openalex') AS new \
+             ON DUPLICATE KEY UPDATE title = new.title",
+        )
+        .bind(&paper_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let title: String = sqlx::query_scalar("SELECT title FROM papers WHERE id = ?")
+            .bind(&paper_id)
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(count, 0);
+        assert_eq!(title, "B");
+        sqlx::query("DELETE FROM papers WHERE id = ?")
+            .bind(&paper_id)
+            .execute(&pool)
+            .await
+            .unwrap();
         pool.close().await;
-        let _ = std::fs::remove_file(&path);
     }
 }
