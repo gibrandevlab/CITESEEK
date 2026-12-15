@@ -1,0 +1,311 @@
+use sqlx::{MySqlPool, Row};
+use uuid::Uuid;
+
+use crate::errors::AppError;
+use crate::models::{Chunk, Job, JobStatus, Paper, Source};
+use crate::vector::{decode_vector, encode_vector};
+
+#[derive(Debug, Clone)]
+pub struct NewChunk {
+    pub page: Option<i32>,
+    pub chunk_index: i64,
+    pub text: String,
+    pub is_abstract: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct StoredChunk {
+    pub chunk: Chunk,
+    pub vector: Vec<f32>,
+}
+
+fn paper_from_row(row: &sqlx::mysql::MySqlRow) -> Result<Paper, AppError> {
+    let authors_raw: String = row.try_get("authors")?;
+    let authors: Vec<String> = serde_json::from_str(&authors_raw).unwrap_or_default();
+    let source_raw: String = row.try_get("source")?;
+    let cited: Option<i64> = row.try_get("cited_by_count")?;
+    Ok(Paper {
+        id: Some(row.try_get::<String, _>("id")?),
+        title: row.try_get("title")?,
+        authors,
+        journal: row.try_get("journal")?,
+        year: row.try_get("year")?,
+        doi: row.try_get("doi")?,
+        abstract_text: row.try_get("abstract")?,
+        pdf_url: row.try_get("pdf_url")?,
+        url: row.try_get("url")?,
+        source: Source::from_db(&source_raw).unwrap_or(Source::OpenAlex),
+        cited_by_count: cited.and_then(|value| u32::try_from(value).ok()),
+        is_preprint: row.try_get::<bool, _>("is_preprint")?,
+        abstract_only: row.try_get::<bool, _>("abstract_only")?,
+        file_hash: row.try_get("file_hash")?,
+    })
+}
+
+pub async fn get_paper(pool: &MySqlPool, paper_id: &str) -> Result<Option<Paper>, AppError> {
+    let row = sqlx::query(
+        "SELECT id, title, authors, journal, year, doi, abstract, pdf_url, url, source, \
+         cited_by_count, is_preprint, abstract_only, file_hash FROM papers WHERE id = ?",
+    )
+    .bind(paper_id)
+    .fetch_optional(pool)
+    .await?;
+    match row {
+        Some(row) => Ok(Some(paper_from_row(&row)?)),
+        None => Ok(None),
+    }
+}
+
+pub async fn upsert_paper(pool: &MySqlPool, paper: &Paper) -> Result<(), AppError> {
+    let id = paper
+        .id
+        .as_deref()
+        .ok_or_else(|| AppError::BadRequest("paper tanpa id tidak dapat disimpan".to_string()))?;
+    let authors = serde_json::to_string(&paper.authors)?;
+    let cited = paper.cited_by_count.map(i64::from);
+    sqlx::query(
+        "INSERT INTO papers (id, title, authors, journal, year, doi, abstract, pdf_url, url, \
+         source, cited_by_count, is_preprint, abstract_only, file_hash) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) AS new \
+         ON DUPLICATE KEY UPDATE title = new.title, authors = new.authors, \
+         journal = new.journal, year = new.year, doi = new.doi, abstract = new.abstract, \
+         pdf_url = new.pdf_url, url = new.url, source = new.source, \
+         cited_by_count = new.cited_by_count, is_preprint = new.is_preprint, \
+         abstract_only = new.abstract_only, file_hash = new.file_hash",
+    )
+    .bind(id)
+    .bind(&paper.title)
+    .bind(authors)
+    .bind(&paper.journal)
+    .bind(paper.year)
+    .bind(&paper.doi)
+    .bind(&paper.abstract_text)
+    .bind(&paper.pdf_url)
+    .bind(&paper.url)
+    .bind(paper.source.as_str())
+    .bind(cited)
+    .bind(paper.is_preprint)
+    .bind(paper.abstract_only)
+    .bind(&paper.file_hash)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Whether this paper already has chunks embedded with the current model.
+pub async fn paper_ingested(
+    pool: &MySqlPool,
+    paper_id: &str,
+    model: &str,
+) -> Result<bool, AppError> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT CAST(COUNT(*) AS SIGNED) FROM chunks c \
+         JOIN embeddings e ON e.chunk_id = c.id \
+         WHERE c.paper_id = ? AND e.model = ?",
+    )
+    .bind(paper_id)
+    .bind(model)
+    .fetch_one(pool)
+    .await?;
+    Ok(count > 0)
+}
+
+/// Load vectors previously computed for a file hash, ordered by chunk index, so
+/// a second paper pointing at the same PDF never triggers another embedding
+/// request for that file.
+pub async fn load_file_vectors(
+    pool: &MySqlPool,
+    file_hash: &str,
+    model: &str,
+) -> Result<Vec<(i64, Vec<f32>)>, AppError> {
+    let rows = sqlx::query(
+        "SELECT c.chunk_index, e.vector FROM embeddings e \
+         JOIN chunks c ON c.id = e.chunk_id \
+         WHERE e.file_hash = ? AND e.model = ? ORDER BY c.chunk_index",
+    )
+    .bind(file_hash)
+    .bind(model)
+    .fetch_all(pool)
+    .await?;
+    let mut vectors = Vec::with_capacity(rows.len());
+    for row in rows {
+        let chunk_index: i64 = row.try_get("chunk_index")?;
+        let raw: Vec<u8> = row.try_get("vector")?;
+        vectors.push((chunk_index, decode_vector(&raw)));
+    }
+    Ok(vectors)
+}
+
+/// Replace a paper's chunks and embeddings in one short database transaction.
+pub async fn save_paper_chunks(
+    pool: &MySqlPool,
+    paper: &Paper,
+    file_hash: &str,
+    model: &str,
+    chunks: &[NewChunk],
+    vectors: &[Vec<f32>],
+) -> Result<(), AppError> {
+    let paper_id = paper
+        .id
+        .as_deref()
+        .ok_or_else(|| AppError::BadRequest("paper tanpa id tidak dapat disimpan".to_string()))?;
+    if chunks.len() != vectors.len() {
+        return Err(AppError::Internal(format!(
+            "jumlah chunk {} tidak cocok dengan jumlah vektor {}",
+            chunks.len(),
+            vectors.len()
+        )));
+    }
+    upsert_paper(pool, paper).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM chunks WHERE paper_id = ?")
+        .bind(paper_id)
+        .execute(&mut *tx)
+        .await?;
+    for (chunk, vector) in chunks.iter().zip(vectors.iter()) {
+        let result = sqlx::query(
+            "INSERT INTO chunks (paper_id, page, chunk_index, text, is_abstract) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(paper_id)
+        .bind(chunk.page)
+        .bind(chunk.chunk_index)
+        .bind(&chunk.text)
+        .bind(chunk.is_abstract)
+        .execute(&mut *tx)
+        .await?;
+        let chunk_id = result.last_insert_id() as i64;
+        let encoded = encode_vector(vector);
+        sqlx::query(
+            "INSERT INTO embeddings (file_hash, model, chunk_id, vector) VALUES (?, ?, ?, ?)",
+        )
+        .bind(file_hash)
+        .bind(model)
+        .bind(chunk_id)
+        .bind(encoded)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Load chunks and their vectors for the selected papers only.
+pub async fn load_chunks_with_vectors(
+    pool: &MySqlPool,
+    paper_ids: &[String],
+    model: &str,
+) -> Result<Vec<StoredChunk>, AppError> {
+    let mut stored = Vec::new();
+    for paper_id in paper_ids {
+        let rows = sqlx::query(
+            "SELECT c.id, c.paper_id, c.page, c.chunk_index, c.text, c.is_abstract, e.vector \
+             FROM chunks c JOIN embeddings e ON e.chunk_id = c.id \
+             WHERE c.paper_id = ? AND e.model = ? ORDER BY c.chunk_index",
+        )
+        .bind(paper_id)
+        .bind(model)
+        .fetch_all(pool)
+        .await?;
+        for row in rows {
+            let raw: Vec<u8> = row.try_get("vector")?;
+            stored.push(StoredChunk {
+                chunk: Chunk {
+                    id: row.try_get("id")?,
+                    paper_id: row.try_get("paper_id")?,
+                    page: row.try_get("page")?,
+                    chunk_index: row.try_get("chunk_index")?,
+                    text: row.try_get("text")?,
+                    is_abstract: row.try_get::<bool, _>("is_abstract")?,
+                },
+                vector: decode_vector(&raw),
+            });
+        }
+    }
+    Ok(stored)
+}
+
+pub async fn create_job(pool: &MySqlPool, kind: &str) -> Result<String, AppError> {
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO jobs (id, kind, status, message) VALUES (?, ?, 'queued', 'menunggu')",
+    )
+    .bind(&id)
+    .bind(kind)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+pub async fn update_job(
+    pool: &MySqlPool,
+    id: &str,
+    status: JobStatus,
+    message: &str,
+) -> Result<(), AppError> {
+    sqlx::query("UPDATE jobs SET status = ?, message = ?, error = NULL WHERE id = ?")
+        .bind(status.as_str())
+        .bind(message)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn fail_job(
+    pool: &MySqlPool,
+    id: &str,
+    message: &str,
+    error: &str,
+) -> Result<(), AppError> {
+    sqlx::query("UPDATE jobs SET status = 'failed', message = ?, error = ? WHERE id = ?")
+        .bind(message)
+        .bind(error)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn finish_job(
+    pool: &MySqlPool,
+    id: &str,
+    message: &str,
+    result_json: &str,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE jobs SET status = 'done', message = ?, error = NULL, result_json = ? WHERE id = ?",
+    )
+    .bind(message)
+    .bind(result_json)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn get_job(pool: &MySqlPool, id: &str) -> Result<Option<Job>, AppError> {
+    let row = sqlx::query(
+        "SELECT id, kind, status, message, error, result_json, \
+         DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s') AS created_at, \
+         DATE_FORMAT(updated_at, '%Y-%m-%dT%H:%i:%s') AS updated_at \
+         FROM jobs WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let status_raw: String = row.try_get("status")?;
+    Ok(Some(Job {
+        id: row.try_get("id")?,
+        kind: row.try_get("kind")?,
+        status: JobStatus::from_db(&status_raw).unwrap_or(JobStatus::Failed),
+        message: row.try_get("message")?,
+        error: row.try_get("error")?,
+        result_json: row.try_get("result_json")?,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    }))
+}

@@ -315,4 +315,117 @@ mod tests {
             .unwrap();
         pool.close().await;
     }
+
+    #[tokio::test]
+    async fn chunks_vectors_and_jobs_round_trip() {
+        let _guard = DB_TEST_LOCK.lock().await;
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        use crate::models::{JobStatus, Paper, Source};
+        use crate::store::{self, NewChunk};
+
+        let suffix = unique_suffix();
+        let paper_id = format!("v-{suffix}");
+        let file_hash = format!("hash-{suffix}");
+        let mut paper = Paper {
+            id: Some(paper_id.clone()),
+            title: "Vector paper".to_string(),
+            authors: vec!["Penulis".to_string()],
+            journal: Some("Jurnal".to_string()),
+            year: Some(2025),
+            source: Source::OpenAlex,
+            file_hash: Some(file_hash.clone()),
+            ..Paper::default()
+        };
+        let chunks = vec![
+            NewChunk {
+                page: Some(1),
+                chunk_index: 0,
+                text: "halaman satu".to_string(),
+                is_abstract: false,
+            },
+            NewChunk {
+                page: None,
+                chunk_index: 1,
+                text: "abstrak".to_string(),
+                is_abstract: true,
+            },
+        ];
+        let vectors = vec![vec![1.0f32, 0.0], vec![0.0f32, 1.0]];
+        store::save_paper_chunks(
+            &pool,
+            &paper,
+            &file_hash,
+            "test-model",
+            &chunks,
+            &vectors,
+        )
+        .await
+        .unwrap();
+        assert!(
+            store::paper_ingested(&pool, &paper_id, "test-model")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store::paper_ingested(&pool, &paper_id, "other-model")
+                .await
+                .unwrap()
+        );
+        let stored = store::load_chunks_with_vectors(
+            &pool,
+            std::slice::from_ref(&paper_id),
+            "test-model",
+        )
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored[0].chunk.page, Some(1));
+        assert_eq!(stored[1].chunk.text, "abstrak");
+        assert!(stored[1].chunk.is_abstract);
+        assert_eq!(stored[0].vector, vec![1.0, 0.0]);
+        let file_vectors = store::load_file_vectors(&pool, &file_hash, "test-model")
+            .await
+            .unwrap();
+        assert_eq!(file_vectors.len(), 2);
+
+        paper.abstract_only = true;
+        store::upsert_paper(&pool, &paper).await.unwrap();
+        let loaded = store::get_paper(&pool, &paper_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(loaded.abstract_only);
+        assert_eq!(loaded.authors, vec!["Penulis".to_string()]);
+
+        let job_id = store::create_job(&pool, "search").await.unwrap();
+        let job = store::get_job(&pool, &job_id).await.unwrap().unwrap();
+        assert_eq!(job.status, JobStatus::Queued);
+        store::update_job(&pool, &job_id, JobStatus::Running, "membaca 1 dari 2 paper")
+            .await
+            .unwrap();
+        assert_eq!(
+            store::get_job(&pool, &job_id).await.unwrap().unwrap().message,
+            "membaca 1 dari 2 paper"
+        );
+        store::finish_job(&pool, &job_id, "selesai", r#"{"answer":"ok"}"#)
+            .await
+            .unwrap();
+        let job = store::get_job(&pool, &job_id).await.unwrap().unwrap();
+        assert_eq!(job.status, JobStatus::Done);
+        assert_eq!(job.result_json.as_deref(), Some(r#"{"answer":"ok"}"#));
+
+        sqlx::query("DELETE FROM jobs WHERE id = ?")
+            .bind(&job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM papers WHERE id = ?")
+            .bind(&paper_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
 }

@@ -1,0 +1,603 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::MySqlPool;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use uuid::Uuid;
+
+use crate::embeddings::EmbeddingClient;
+use crate::errors::AppError;
+use crate::models::Paper;
+use crate::store::{self, NewChunk};
+
+pub const MAX_PDF_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_CHUNK_WORDS: usize = 600;
+const CHUNK_OVERLAP_WORDS: usize = 75;
+const CONVERT_TIMEOUT: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageChunk {
+    pub page: i32,
+    pub markdown: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkDraft {
+    pub page: Option<i32>,
+    pub chunk_index: i64,
+    pub text: String,
+    pub is_abstract: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct IngestResult {
+    pub file_hash: String,
+    pub chunk_count: usize,
+    pub used_abstract: bool,
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+pub fn is_pdf_header(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"%PDF")
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+async fn sha256_file(path: &Path) -> Result<String, AppError> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+/// Split each page's Markdown into word-based chunks of about 600 words with a
+/// 75-word overlap. Chunks never span page boundaries and keep their page.
+pub fn chunk_pages(pages: &[PageChunk]) -> Vec<ChunkDraft> {
+    let mut chunks = Vec::new();
+    let mut chunk_index = 0i64;
+    for page in pages {
+        let words: Vec<&str> = page.markdown.split_whitespace().collect();
+        if words.is_empty() {
+            continue;
+        }
+        let mut start = 0usize;
+        loop {
+            let end = (start + MAX_CHUNK_WORDS).min(words.len());
+            chunks.push(ChunkDraft {
+                page: Some(page.page),
+                chunk_index,
+                text: words[start..end].join(" "),
+                is_abstract: false,
+            });
+            chunk_index += 1;
+            if end == words.len() {
+                break;
+            }
+            let next = end.saturating_sub(CHUNK_OVERLAP_WORDS);
+            if next <= start {
+                break;
+            }
+            start = next;
+        }
+    }
+    chunks
+}
+
+fn drafts_to_new_chunks(drafts: &[ChunkDraft]) -> Vec<NewChunk> {
+    drafts
+        .iter()
+        .map(|draft| NewChunk {
+            page: draft.page,
+            chunk_index: draft.chunk_index,
+            text: draft.text.clone(),
+            is_abstract: draft.is_abstract,
+        })
+        .collect()
+}
+
+/// Download a PDF stream into `DATA_DIR/pdfs/<sha256>.pdf`, enforcing the
+/// 50 MB limit and `%PDF` signature check.
+pub async fn download_pdf(
+    http: &reqwest::Client,
+    data_dir: &Path,
+    url: &str,
+) -> Result<(PathBuf, String), AppError> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| AppError::BadRequest(format!("URL PDF tidak valid: {url}")))?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err(AppError::BadRequest(format!(
+            "URL PDF harus http atau https: {url}"
+        )));
+    }
+    let pdf_dir = data_dir.join("pdfs");
+    tokio::fs::create_dir_all(&pdf_dir).await?;
+    let temp_path = pdf_dir.join(format!("download-{}.part", Uuid::new_v4()));
+
+    let result: Result<(), AppError> = async {
+        let response = http
+            .get(parsed)
+            .send()
+            .await
+            .map_err(|err| AppError::External(format!("gagal mengunduh PDF: {err}")))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(AppError::External(format!(
+                "gagal mengunduh PDF (HTTP {status})"
+            )));
+        }
+        if let Some(length) = response.content_length()
+            && length > MAX_PDF_BYTES
+        {
+            return Err(AppError::BadRequest(
+                "PDF melebihi batas 50 MB".to_string(),
+            ));
+        }
+        let mut file = tokio::fs::File::create(&temp_path).await?;
+        let mut stream = response.bytes_stream();
+        let mut total: u64 = 0;
+        while let Some(chunk) = stream.next().await {
+            let chunk =
+                chunk.map_err(|err| AppError::External(format!("unduhan PDF terputus: {err}")))?;
+            total = total.saturating_add(chunk.len() as u64);
+            if total > MAX_PDF_BYTES {
+                return Err(AppError::BadRequest(
+                    "PDF melebihi batas 50 MB".to_string(),
+                ));
+            }
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        drop(file);
+        let mut header = [0u8; 5];
+        let mut probe = tokio::fs::File::open(&temp_path).await?;
+        let read = probe.read(&mut header).await?;
+        if read < 5 || !is_pdf_header(&header[..read]) {
+            return Err(AppError::BadRequest(
+                "isi yang diunduh bukan file PDF".to_string(),
+            ));
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(err) = result {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(err);
+    }
+
+    let hash = sha256_file(&temp_path).await?;
+    let final_path = pdf_dir.join(format!("{hash}.pdf"));
+    if final_path.exists() {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+    } else if let Err(err) = tokio::fs::rename(&temp_path, &final_path).await {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(AppError::Io(err));
+    }
+    Ok((final_path, hash))
+}
+
+/// Run `scripts/pdf_to_md.py` with a timeout. Tests can construct a mock
+/// converter with fixed pages instead of spawning Python.
+#[derive(Clone)]
+pub struct PdfConverter {
+    python_bin: String,
+    script_path: PathBuf,
+    #[cfg(test)]
+    mock_pages: Option<Vec<PageChunk>>,
+}
+
+impl PdfConverter {
+    pub fn new(python_bin: impl Into<String>) -> Self {
+        let manifest_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("scripts")
+            .join("pdf_to_md.py");
+        let script_path = if manifest_script.exists() {
+            manifest_script
+        } else {
+            PathBuf::from("scripts/pdf_to_md.py")
+        };
+        Self {
+            python_bin: python_bin.into(),
+            script_path,
+            #[cfg(test)]
+            mock_pages: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn mock(pages: Vec<PageChunk>) -> Self {
+        Self {
+            python_bin: "python".to_string(),
+            script_path: PathBuf::from("scripts/pdf_to_md.py"),
+            mock_pages: Some(pages),
+        }
+    }
+
+    pub async fn convert(&self, pdf_path: &Path) -> Result<Vec<PageChunk>, AppError> {
+        #[cfg(test)]
+        if let Some(pages) = &self.mock_pages {
+            return Ok(pages.clone());
+        }
+        if !self.script_path.exists() {
+            return Err(AppError::Config(format!(
+                "skrip konverter PDF tidak ditemukan: {}",
+                self.script_path.display()
+            )));
+        }
+        let command = tokio::process::Command::new(&self.python_bin)
+            .arg(&self.script_path)
+            .arg(pdf_path)
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(CONVERT_TIMEOUT, command)
+            .await
+            .map_err(|_| AppError::External("konversi PDF melebihi batas waktu".to_string()))?
+            .map_err(|err| {
+                AppError::Config(format!(
+                    "Python '{}' tidak dapat dijalankan untuk konversi PDF: {err}",
+                    self.python_bin
+                ))
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(AppError::External(format!(
+                "konverter PDF gagal: {}",
+                truncate_chars(stderr.trim(), 400)
+            )));
+        }
+        let stdout = String::from_utf8(output.stdout).map_err(|err| {
+            AppError::InvalidResponse(format!("output konverter PDF bukan UTF-8: {err}"))
+        })?;
+        let pages: Vec<PageChunk> = serde_json::from_str(&stdout).map_err(|err| {
+            AppError::InvalidResponse(format!("output konverter PDF bukan JSON yang valid: {err}"))
+        })?;
+        Ok(pages)
+    }
+}
+
+fn ensure_not_scanned(pages: &[PageChunk]) -> Result<(), AppError> {
+    if pages.is_empty() || pages.iter().all(|page| page.markdown.trim().is_empty()) {
+        return Err(AppError::BadRequest(
+            "PDF tampak hasil pindai tanpa teks; OCR tidak tersedia pada versi ini".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+async fn vectors_for_chunks(
+    pool: &MySqlPool,
+    embed: &EmbeddingClient,
+    file_hash: &str,
+    chunks: &[NewChunk],
+) -> Result<Vec<Vec<f32>>, AppError> {
+    let stored = store::load_file_vectors(pool, file_hash, embed.model()).await?;
+    let mut by_index: HashMap<i64, Vec<f32>> = HashMap::new();
+    for (index, vector) in stored {
+        by_index.entry(index).or_insert(vector);
+    }
+    if !chunks.is_empty()
+        && chunks
+            .iter()
+            .all(|chunk| by_index.contains_key(&chunk.chunk_index))
+    {
+        return Ok(chunks
+            .iter()
+            .filter_map(|chunk| by_index.get(&chunk.chunk_index).cloned())
+            .collect());
+    }
+    let texts: Vec<String> = chunks.iter().map(|chunk| chunk.text.clone()).collect();
+    embed.embed(&texts).await
+}
+
+/// Persist an uploaded PDF under `DATA_DIR/pdfs/<sha256>.pdf` after checking
+/// the 50 MB limit and `%PDF` signature.
+#[allow(dead_code)] // Dipakai endpoint upload mulai M7.
+pub async fn save_pdf_bytes(
+    data_dir: &Path,
+    bytes: &[u8],
+) -> Result<(PathBuf, String), AppError> {
+    if bytes.len() as u64 > MAX_PDF_BYTES {
+        return Err(AppError::BadRequest(
+            "PDF melebihi batas 50 MB".to_string(),
+        ));
+    }
+    if !is_pdf_header(bytes) {
+        return Err(AppError::BadRequest(
+            "isi yang diunggah bukan file PDF".to_string(),
+        ));
+    }
+    let pdf_dir = data_dir.join("pdfs");
+    tokio::fs::create_dir_all(&pdf_dir).await?;
+    let hash = sha256_hex(bytes);
+    let final_path = pdf_dir.join(format!("{hash}.pdf"));
+    if !final_path.exists() {
+        tokio::fs::write(&final_path, bytes).await?;
+    }
+    Ok((final_path, hash))
+}
+
+async fn ingest_stored_pdf(
+    pool: &MySqlPool,
+    embed: &EmbeddingClient,
+    converter: &PdfConverter,
+    paper: &mut Paper,
+    path: &Path,
+    hash: String,
+) -> Result<IngestResult, AppError> {
+    let paper_id = paper
+        .id
+        .clone()
+        .ok_or_else(|| AppError::BadRequest("paper tanpa id".to_string()))?;
+    if paper.file_hash.as_deref() == Some(hash.as_str())
+        && store::paper_ingested(pool, &paper_id, embed.model()).await?
+    {
+        return Ok(IngestResult {
+            file_hash: hash,
+            chunk_count: 0,
+            used_abstract: false,
+        });
+    }
+    let pages = converter.convert(path).await?;
+    ensure_not_scanned(&pages)?;
+    let drafts = chunk_pages(&pages);
+    if drafts.is_empty() {
+        return Err(AppError::BadRequest(
+            "tidak ada teks yang dapat dipecah menjadi chunk".to_string(),
+        ));
+    }
+    let chunks = drafts_to_new_chunks(&drafts);
+    let vectors = vectors_for_chunks(pool, embed, &hash, &chunks).await?;
+    if vectors.len() != chunks.len() {
+        return Err(AppError::InvalidResponse(format!(
+            "jumlah vektor {} tidak cocok dengan jumlah chunk {}",
+            vectors.len(),
+            chunks.len()
+        )));
+    }
+    paper.file_hash = Some(hash.clone());
+    paper.abstract_only = false;
+    store::save_paper_chunks(pool, paper, &hash, embed.model(), &chunks, &vectors).await?;
+    Ok(IngestResult {
+        file_hash: hash,
+        chunk_count: chunks.len(),
+        used_abstract: false,
+    })
+}
+
+/// Ingest a PDF URL for `paper`: download, convert, chunk, embed, persist.
+pub async fn ingest_pdf_url(
+    http: &reqwest::Client,
+    data_dir: &Path,
+    pool: &MySqlPool,
+    embed: &EmbeddingClient,
+    converter: &PdfConverter,
+    paper: &mut Paper,
+    url: &str,
+) -> Result<IngestResult, AppError> {
+    let (path, hash) = download_pdf(http, data_dir, url).await?;
+    ingest_stored_pdf(pool, embed, converter, paper, &path, hash).await
+}
+
+/// Ingest a user-uploaded PDF for `paper`, using the same conversion, chunking,
+/// embedding, and caching path as downloaded PDFs.
+#[allow(dead_code)] // Dipakai endpoint upload mulai M7.
+pub async fn ingest_pdf_bytes(
+    data_dir: &Path,
+    pool: &MySqlPool,
+    embed: &EmbeddingClient,
+    converter: &PdfConverter,
+    paper: &mut Paper,
+    bytes: &[u8],
+) -> Result<IngestResult, AppError> {
+    let (path, hash) = save_pdf_bytes(data_dir, bytes).await?;
+    ingest_stored_pdf(pool, embed, converter, paper, &path, hash).await
+}
+
+/// Ingest only the abstract of `paper` as a single chunk with no page number.
+pub async fn ingest_abstract(
+    pool: &MySqlPool,
+    embed: &EmbeddingClient,
+    paper: &mut Paper,
+) -> Result<IngestResult, AppError> {
+    let paper_id = paper
+        .id
+        .clone()
+        .ok_or_else(|| AppError::BadRequest("paper tanpa id".to_string()))?;
+    let abstract_text = paper
+        .abstract_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| AppError::BadRequest("paper tidak memiliki abstrak".to_string()))?
+        .to_string();
+    let hash = sha256_hex(abstract_text.as_bytes());
+    if paper.file_hash.as_deref() == Some(hash.as_str())
+        && store::paper_ingested(pool, &paper_id, embed.model()).await?
+    {
+        return Ok(IngestResult {
+            file_hash: hash,
+            chunk_count: 0,
+            used_abstract: true,
+        });
+    }
+    let chunks = vec![NewChunk {
+        page: None,
+        chunk_index: 0,
+        text: abstract_text,
+        is_abstract: true,
+    }];
+    let vectors = vectors_for_chunks(pool, embed, &hash, &chunks).await?;
+    paper.file_hash = Some(hash.clone());
+    paper.abstract_only = true;
+    store::save_paper_chunks(pool, paper, &hash, embed.model(), &chunks, &vectors).await?;
+    Ok(IngestResult {
+        file_hash: hash,
+        chunk_count: 1,
+        used_abstract: true,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunks_stay_within_pages_with_overlap_and_unicode() {
+        let page_one: Vec<String> = (0..700).map(|i| format!("kata{i}")).collect();
+        let page_two: Vec<String> = (0..650).map(|i| format!("é中文{i}")).collect();
+        let pages = vec![
+            PageChunk {
+                page: 1,
+                markdown: page_one.join(" "),
+            },
+            PageChunk {
+                page: 2,
+                markdown: page_two.join(" "),
+            },
+        ];
+        let chunks = chunk_pages(&pages);
+        assert_eq!(chunks.len(), 4);
+        assert_eq!(chunks[0].page, Some(1));
+        assert_eq!(chunks[0].text.split_whitespace().count(), 600);
+        let first_words: Vec<&str> = chunks[0].text.split_whitespace().collect();
+        let second_words: Vec<&str> = chunks[1].text.split_whitespace().collect();
+        assert_eq!(second_words.len(), 175);
+        assert_eq!(first_words[525], second_words[0]);
+        assert_eq!(second_words[0], "kata525");
+        assert_eq!(chunks[2].page, Some(2));
+        assert!(chunks[2].text.starts_with("é中文0"));
+        assert!(chunks[3].text.contains("é中文"));
+        assert!(chunks.windows(2).all(|pair| pair[0].chunk_index + 1 == pair[1].chunk_index));
+    }
+
+    #[test]
+    fn empty_pages_are_skipped_and_short_pages_are_one_chunk() {
+        let pages = vec![
+            PageChunk {
+                page: 1,
+                markdown: "   ".to_string(),
+            },
+            PageChunk {
+                page: 2,
+                markdown: "satu dua tiga".to_string(),
+            },
+        ];
+        let chunks = chunk_pages(&pages);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].page, Some(2));
+        assert_eq!(chunks[0].text, "satu dua tiga");
+    }
+
+    #[test]
+    fn pdf_header_and_hash_helpers_are_stable() {
+        assert!(is_pdf_header(b"%PDF-1.7"));
+        assert!(!is_pdf_header(b"<html>"));
+        assert_eq!(sha256_hex(b"abc").len(), 64);
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn scanned_pdf_is_rejected_clearly() {
+        let pages = vec![PageChunk {
+            page: 1,
+            markdown: "  \n ".to_string(),
+        }];
+        let err = ensure_not_scanned(&pages).unwrap_err().to_string();
+        assert!(err.contains("pindai"));
+        assert!(err.contains("OCR"));
+    }
+
+    #[tokio::test]
+    async fn download_streams_to_hash_named_file_and_rejects_bad_input() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let body = b"%PDF-1.7\nisi uji".to_vec();
+        Mock::given(method("GET"))
+            .and(path("/ok.pdf"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body.clone()))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/bad.pdf"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"<html>"))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let url = format!("{}/ok.pdf", server.uri());
+        let (stored_path, hash) = download_pdf(&http, dir.path(), &url).await.unwrap();
+        assert_eq!(hash, sha256_hex(&body));
+        assert_eq!(
+            stored_path.file_name().and_then(|name| name.to_str()),
+            Some(format!("{hash}.pdf").as_str())
+        );
+        assert_eq!(tokio::fs::read(&stored_path).await.unwrap(), body);
+
+        let bad = format!("{}/bad.pdf", server.uri());
+        let err = download_pdf(&http, dir.path(), &bad)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("bukan file PDF"));
+        let err = download_pdf(&http, dir.path(), "file:///etc/passwd")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("http atau https"));
+    }
+
+    #[tokio::test]
+    async fn uploaded_pdf_bytes_are_validated_and_stored_by_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = b"%PDF-1.7\nunggahan".to_vec();
+        let (path, hash) = save_pdf_bytes(dir.path(), &bytes).await.unwrap();
+        assert_eq!(hash, sha256_hex(&bytes));
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some(format!("{hash}.pdf").as_str())
+        );
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), bytes);
+        let err = save_pdf_bytes(dir.path(), b"bukan pdf")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("bukan file PDF"));
+    }
+}

@@ -1,59 +1,63 @@
 # HANDOFF — CiteSeek MVP
 
 ## Status milestone
-- Milestone 1 (skeleton), 2 (models/prompts/schema MySQL) selesai; M3 (OpenAlex,
-  dedupe, filter, wiremock) dan M4 (klien LLM, query expansion, rerank) SELESAI.
-- Verifikasi akhir: `cargo check`, `cargo clippy --all-targets -- -D warnings`,
-  dan `cargo test` hijau. 36 tes lulus, 0 gagal, 0 dilewati.
-- 3 tes DB (`db::tests::*`) berjalan ke MySQL `citeseek_test` (bukan skip);
-  migrasi MySQL sebelumnya ikut di-commit bersama M3-M4.
+- M1-M4 (skeleton, MySQL schema, OpenAlex/dedupe/filter, LLM/rerank) selesai.
+- M5 (ingestion) dan M6 (search-and-answer, progress, validasi sitasi, halaman
+  pencarian) SELESAI.
+- Verifikasi: `cargo check`, `cargo clippy --all-targets -- -D warnings`, dan
+  `cargo test` hijau. 51 tes lulus, 0 gagal, 0 dilewati.
+- 5 tes berjalan ke MySQL `citeseek_test` (4 `db::tests::*`, 1 pipeline mocked);
+  tidak ada tes DB yang dilewati.
 
 ## Struktur file (relevan)
 ```
 citeseek/
-  Cargo.toml, Cargo.lock, .env.example, .gitignore
-  src/main.rs      AppState { config, db }, GET /, /api/health
-  src/config.rs    Config env; OPENALEX_BASE_URL; pool OPENROUTER_API_KEYS
-  src/errors.rs    AppError + External/InvalidResponse (502)
-  src/db.rs        DDL MySQL + init_db(url) + tes DB
-  src/models.rs    Source, Paper (pdf_available()), Filters, Collection, Chunk, Job, HistoryEntry
-  src/prompts.rs   prompt scaffold/prompts.py + helper .replace()
-  src/papers.rs    normalize_doi, normalized_title, dedupe_papers, apply_filters/passes_filters
-  src/openalex.rs  OpenAlexClient: timeout, UA+CONTACT_EMAIL, rate limiter, retry 429/5xx,
-                   rebuild_abstract, normalisasi Paper
-  src/llm.rs       LlmClient /chat/completions (temperature 0, semaphore 3, rotasi key),
-                   parse JSON defensif + repair sekali, expand_queries, rerank_papers
-  sql/create_databases.sql   SQL buat `citeseek` dan `citeseek_test` (user jalankan)
-  static/index.html placeholder UI
+  Cargo.toml, Cargo.lock, .env.example, .gitignore, requirements.txt
+  src/main.rs      AppState { config, db, openalex, llm, embed, converter, http };
+                   router `/`, `/api/health`, POST `/api/search`, GET `/api/jobs/{id}`
+  src/config.rs, errors.rs, models.rs, prompts.rs, papers.rs, openalex.rs, llm.rs
+  src/db.rs        DDL MySQL + init_db + tes DB
+  src/store.rs     upsert paper, chunks+embeddings, load vektor, job CRUD
+  src/embeddings.rs  klien `/embeddings`, batch 32, concurrency 3, rotasi key
+  src/vector.rs    trait VectorStore + InMemoryVectorStore + cosine + encode/decode LE f32
+  src/ingestion.rs PDF URL/upload stream/bytes, hash sha256, converter Python,
+                   chunk 600 kata/overlap 75 per halaman, abstrak fallback, cache hash
+  src/answer.rs    ringkasan chunk (relevance >=6), context [S#], ANSWER_PROMPT,
+                   validasi sitasi + `[S1, hal. 5]`, source group per paper
+  src/search.rs    pipeline search+answer + progress job MySQL + prefilter 40
+  src/api.rs       POST /api/search (buat job lalu spawn), GET /api/jobs/{id}
+  static/index.html      halaman search (form, progres polling, jawaban, sumber, paper)
+  scripts/pdf_to_md.py   pymupdf4llm page_chunks -> JSON [{page,markdown}]
+  sql/create_databases.sql
 ```
 
-## Keputusan penting
-- Semua kode aplikasi di `citeseek/`; `.env` di-gitignore dan tidak pernah dicetak.
-- MySQL 8.0 container `dev_mysql` (127.0.0.1:3306); hanya DB `citeseek` dan
-  `citeseek_test`. App tidak membuat database.
-- SQLx fitur `runtime-tokio`, `mysql`, `mysql-rsa`; runtime query (bukan macro
-  `query!`). Upsert `INSERT ... AS new ON DUPLICATE KEY UPDATE ...`.
-- Dependensi baru via `cargo add`: `reqwest` 0.13.5 (json/query/stream), `wiremock` (dev).
-- OpenAlex: filter `type:article|preprint`, per-page 10, select field sesuai SPEC,
-  API key lewat query bila ada. Abstrak dari `abstract_inverted_index`, DOI
-  dinormalisasi lowercase tanpa prefix resolver, `is_preprint` dari `type`.
-- Retry OpenAlex: maksimal 3 retry (total 4 percobaan) untuk 429/5xx dengan
-  backoff eksponensial; 4xx lain tidak di-retry. Rate limiter per klien.
-- Dedupe: DOI lowercase dulu, lalu judul ternormalisasi; field kosong diisi dari
-  duplikat. Filter tahun membuang paper tanpa tahun.
-- LLM: `temperature: 0`; JSON LLM dibersihkan dari code fence, retry sekali
-  dengan instruksi perbaikan, error terlihat user bila tetap invalid.
-- `.env` lokal (gitignored) memakai OpenRouter: base URL https://openrouter.ai/api/v1,
-  LLM `openrouter/google/gemma-4-26b-a4b-it:free`, EMBED `openrouter/nvidia/nemotron-3.5-embed-1b:free`;
-  5 key di `OPENROUTER_API_KEYS` (rotasi per request, fallback key terpisah).
-- Prompt tetap memakai `.replace()`; brace JSON literal dipertahankan.
-- Linker MSVC tidak ada; toolchain GNU via `rustup override` di folder
-  `citeseek`. Jalankan cargo dari dalam `citeseek/`.
+## Keputusan penting M5-M6
+- Dependensi baru via `cargo add`: `sha2`, `futures`, `uuid` (v4), `tempfile`.
+  `tempfile` dipakai tes; `requirements.txt` pin `pymupdf4llm==2.2`.
+- PDF disimpan di `DATA_DIR/pdfs/<sha256>.pdf`; upload/download dibatasi 50 MB,
+  cek `%PDF`, konverter timeout 300 detik, hasil kosong = error "pindai/OCR".
+- Chunk per halaman tidak melintasi batas halaman; teks non-ASCII aman.
+- Embedding disimpan `MEDIUMBLOB` little-endian f32, key `file_hash + model`;
+  vektor untuk file hash yang sama disalin, tidak di-embed ulang.
+- Abstrak-only memakai chunk tunggal `is_abstract=1`, `page=NULL`,
+  `abstract_only=1`, `file_hash` = sha256 teks abstrak.
+- Job search disimpan di MySQL; kegagalan satu paper/source = warning, bukan
+  gagal total; job gagal menampilkan error jelas.
+- Parsing sitasi: hanya `[S#]` yang ada di konteks yang dipertahankan; nomor
+  halaman dan daftar sumber dibangun aplikasi dari metadata DB.
+- `PdfConverter` punya mode mock `#[cfg(test)]` untuk tes pipeline tanpa Python.
+- Konverter masih dipanggil per paper secara berurutan (limit 1 terpenuhi);
+  download juga berurutan (di bawah limit 3).
 
 ## Masalah terbuka / langkah berikutnya
-- M5: ingestion (download/upload PDF, konverter Python, chunking per halaman,
-  embedding, VectorStore); `DATA_DIR` belum dibuat otomatis.
-- Route API fitur belum ada; M3-M4 masih berupa modul + unit test wiremock.
-- Crossref dkk belum diimplementasikan (M11).
-- `created_at`/`updated_at` model masih `String` meski kolom DATETIME.
-- Belum ada README, migrasi versi schema, atau `scripts/`.
+- M7: collections, save button, upload endpoint, chat page, quote panel PDF.js,
+  penyajian PDF `/api/papers/{id}/pdf` (belum ada).
+- `ingest_pdf_bytes`/`save_pdf_bytes` sudah ada dengan `#[allow(dead_code)]`
+  dan disiapkan untuk endpoint upload M7.
+- Prefilter embedding baru dipakai bila kandidat >40; halaman search belum
+  menampilkan tombol simpan/upload atau navigasi `/chat`/`/koleksi`/`/riwayat`.
+- Crossref dkk (M11), history/export (M9), comparison table (M10), README (belum).
+- `created_at`/`updated_at` model masih `String` (job via DATE_FORMAT).
+- Prompt tetap `.replace()`; `.env` gitignored dan tidak pernah dicetak.
+- Linker MSVC tidak ada; toolchain GNU via `rustup override`; jalankan cargo
+  dari dalam `citeseek/`.

@@ -4,11 +4,231 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CiteSeek</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; padding: 1.5rem; max-width: 960px; margin-inline: auto; line-height: 1.5; }
+    h1 { margin-top: 0; }
+    form { display: grid; gap: .6rem; margin-bottom: 1.5rem; }
+    textarea { min-height: 5rem; font: inherit; padding: .6rem; }
+    .row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
+    input[type="number"] { width: 6rem; }
+    button { font: inherit; padding: .5rem 1rem; cursor: pointer; }
+    .card { border: 1px solid #8886; border-radius: .5rem; padding: .8rem 1rem; margin-bottom: .8rem; }
+    .badge { display: inline-block; font-size: .78rem; border: 1px solid currentColor; border-radius: 999px; padding: .05rem .5rem; margin-right: .3rem; }
+    .muted { opacity: .75; font-size: .9rem; }
+    .warnings { color: #b45309; }
+    .error { color: #b91c1c; }
+    pre.answer { white-space: pre-wrap; font: inherit; background: #8881; padding: .8rem; border-radius: .5rem; }
+    details { margin-top: .4rem; }
+    a { word-break: break-word; }
+  </style>
 </head>
 <body>
   <main>
     <h1>CiteSeek</h1>
     <p>Pertanyaan riset dengan jawaban yang bersitasi.</p>
+    <form id="search-form">
+      <label for="question">Pertanyaan</label>
+      <textarea id="question" required placeholder="Contoh: Bagaimana pengaruh kafein terhadap memori kerja?"></textarea>
+      <div class="row">
+        <label>Dari tahun <input type="number" id="year-from" min="1800" max="2200"></label>
+        <label>Sampai tahun <input type="number" id="year-to" min="1800" max="2200"></label>
+        <label><input type="checkbox" id="journal-only"> Hanya jurnal</label>
+        <label><input type="checkbox" id="pdf-available"> PDF tersedia</label>
+      </div>
+      <div class="row">
+        <button type="submit" id="submit-button">Cari &amp; jawab</button>
+        <span id="progress" class="muted"></span>
+      </div>
+    </form>
+    <p id="error" class="error"></p>
+    <section id="result" hidden>
+      <h2>Jawaban</h2>
+      <pre class="answer" id="answer"></pre>
+      <div id="warnings" class="warnings"></div>
+      <h2>Sumber</h2>
+      <div id="sources"></div>
+      <h2>Paper</h2>
+      <div id="papers"></div>
+    </section>
   </main>
+  <script>
+    const form = document.getElementById("search-form");
+    const submitButton = document.getElementById("submit-button");
+    const progressEl = document.getElementById("progress");
+    const errorEl = document.getElementById("error");
+    const resultEl = document.getElementById("result");
+    const answerEl = document.getElementById("answer");
+    const warningsEl = document.getElementById("warnings");
+    const sourcesEl = document.getElementById("sources");
+    const papersEl = document.getElementById("papers");
+
+    function clear(node) {
+      while (node.firstChild) node.removeChild(node.firstChild);
+    }
+
+    function el(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      if (className) node.className = className;
+      return node;
+    }
+
+    function numberOrNull(id) {
+      const raw = document.getElementById(id).value.trim();
+      if (raw === "") return null;
+      const value = Number(raw);
+      return Number.isFinite(value) ? Math.trunc(value) : null;
+    }
+
+    function safeHttpUrl(value) {
+      if (!value) return null;
+      try {
+        const url = new URL(value);
+        return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function renderWarnings(warnings) {
+      clear(warningsEl);
+      for (const warning of warnings || []) {
+        warningsEl.appendChild(el("p", warning));
+      }
+    }
+
+    function renderSources(sources) {
+      clear(sourcesEl);
+      if (!sources || sources.length === 0) {
+        sourcesEl.appendChild(el("p", "Tidak ada sumber yang lolos validasi sitasi.", "muted"));
+        return;
+      }
+      for (const group of sources) {
+        const card = el("div", null, "card");
+        const paper = group.paper || {};
+        card.appendChild(el("strong", paper.title || "(tanpa judul)"));
+        const meta = [paper.journal, paper.year, paper.doi ? "DOI: " + paper.doi : null]
+          .filter(Boolean)
+          .join(" · ");
+        if (meta) card.appendChild(el("div", meta, "muted"));
+        for (const citation of group.citations || []) {
+          const label = citation.page
+            ? "[" + citation.key + ", hal. " + citation.page + "]"
+            : "[" + citation.key + "]";
+          const details = el("details");
+          const summary = el("summary", label + (citation.is_abstract ? " (hanya abstrak)" : ""));
+          details.appendChild(summary);
+          details.appendChild(el("pre", citation.text || "", "answer"));
+          card.appendChild(details);
+        }
+        sourcesEl.appendChild(card);
+      }
+    }
+
+    function renderPapers(papers) {
+      clear(papersEl);
+      if (!papers || papers.length === 0) {
+        papersEl.appendChild(el("p", "Tidak ada paper.", "muted"));
+        return;
+      }
+      for (const paper of papers) {
+        const card = el("div", null, "card");
+        card.appendChild(el("strong", paper.title || "(tanpa judul)"));
+        if (paper.is_preprint) card.appendChild(el("span", "preprint", "badge"));
+        if (paper.abstract_only) card.appendChild(el("span", "hanya abstrak", "badge"));
+        card.appendChild(el("div", (paper.authors || []).join(", "), "muted"));
+        const meta = [paper.journal, paper.year].filter(Boolean).join(" · ");
+        if (meta) card.appendChild(el("div", meta, "muted"));
+        const links = el("div");
+        if (paper.doi) {
+          const doi = el("a", "DOI: " + paper.doi);
+          doi.href = "https://doi.org/" + encodeURI(paper.doi);
+          doi.target = "_blank";
+          doi.rel = "noopener noreferrer";
+          links.appendChild(doi);
+          links.appendChild(document.createTextNode(" "));
+        }
+        const pdfUrl = safeHttpUrl(paper.pdf_url);
+        if (pdfUrl) {
+          const link = el("a", "PDF");
+          link.href = pdfUrl;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          links.appendChild(link);
+        }
+        card.appendChild(links);
+        if (paper.abstract) {
+          const details = el("details");
+          details.appendChild(el("summary", "Abstrak"));
+          details.appendChild(el("p", paper.abstract));
+          card.appendChild(details);
+        }
+        papersEl.appendChild(card);
+      }
+    }
+
+    function renderResult(result) {
+      answerEl.textContent = result.answer || "";
+      renderWarnings(result.warnings);
+      renderSources(result.sources);
+      renderPapers(result.papers);
+      resultEl.hidden = false;
+    }
+
+    async function pollJob(jobId) {
+      while (true) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const response = await fetch("/api/jobs/" + encodeURIComponent(jobId));
+        const job = await response.json();
+        if (!response.ok) {
+          throw new Error(job.error || "Gagal membaca status job.");
+        }
+        progressEl.textContent = job.message || "";
+        if (job.status === "done") {
+          renderResult(job.result || {});
+          return;
+        }
+        if (job.status === "failed") {
+          throw new Error(job.error || "Job gagal.");
+        }
+      }
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorEl.textContent = "";
+      resultEl.hidden = true;
+      progressEl.textContent = "Mengirim pertanyaan…";
+      submitButton.disabled = true;
+      try {
+        const question = document.getElementById("question").value;
+        const payload = {
+          question,
+          filters: {
+            year_from: numberOrNull("year-from"),
+            year_to: numberOrNull("year-to"),
+            journal_only: document.getElementById("journal-only").checked,
+            pdf_available: document.getElementById("pdf-available").checked,
+          },
+        };
+        const response = await fetch("/api/search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.error || "Permintaan gagal.");
+        }
+        await pollJob(data.job_id);
+      } catch (err) {
+        errorEl.textContent = err instanceof Error ? err.message : String(err);
+        progressEl.textContent = "";
+      } finally {
+        submitButton.disabled = false;
+      }
+    });
+  </script>
 </body>
 </html>
