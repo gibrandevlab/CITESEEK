@@ -1,0 +1,50 @@
+mod config;
+mod errors;
+
+use axum::routing::get;
+use axum::{response::Html, Json, Router};
+use config::Config;
+use serde_json::json;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Config,
+}
+
+async fn index() -> Html<&'static str> {
+    Html(include_str!("../static/index.html"))
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(json!({ "status": "ok" }))
+}
+
+pub fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/api/health", get(health))
+        .with_state(state)
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "citeseek=info,axum=info".into());
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+
+    let config = Config::from_env();
+    let missing = config.missing_required();
+    if !missing.is_empty() {
+        tracing::warn!(
+            missing = ?missing,
+            "variabel lingkungan belum diisi; fitur LLM tidak akan berjalan"
+        );
+    }
+    let bind_addr = config.bind_addr.clone();
+    let app = build_router(AppState { config });
+    let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
+    tracing::info!("CiteSeek berjalan di http://{bind_addr}");
+    axum::serve(listener, app).await?;
+    Ok(())
+}
