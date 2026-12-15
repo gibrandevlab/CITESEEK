@@ -41,18 +41,27 @@ jaringan, kode sumber bagian yang terhubung dengan PyMuPDF beserta modifikasinya
 perlu tersedia sesuai AGPL. Untuk penggunaan internal/pribadi kewajiban ini
 lebih ringan, tetapi tetap ketahui batasannya sebelum mendistribusikan produk.
 
-## Setup Ollama (embedding)
+## Model AI: lokal atau cloud
 
-Embedding memakai API `/embeddings` yang kompatibel OpenAI; default model
-`bge-m3`. Dengan Ollama:
+CiteSeek **tidak menjalankan model AI di dalam proses**. LLM dan embedding
+hanya dipanggil lewat endpoint HTTP yang kompatibel OpenAI. Karena itu AI
+lokal (Ollama) **tidak wajib** kecuali Anda memang ingin menjalankan model
+sendiri.
 
-```powershell
-ollama pull bge-m3
-ollama serve
-```
+- **Cloud:** isi `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL` dan
+  `EMBED_BASE_URL`/`EMBED_API_KEY`/`EMBED_MODEL` ke penyedia yang menyediakan
+  endpoint `/chat/completions` dan `/embeddings` (mis. OpenRouter atau OpenAI).
+  Tidak ada bagian aplikasi yang membutuhkan Ollama.
+- **Lokal (opsional):** default embedding mengarah ke
+  `http://localhost:11434/v1` dengan model `bge-m3`. Jalankan dengan:
 
-Biarkan `EMBED_BASE_URL=http://localhost:11434/v1` (default). Untuk LLM,
-gunakan server apa pun yang kompatibel OpenAI lewat `LLM_*` di bawah.
+  ```powershell
+  ollama pull bge-m3
+  ollama serve
+  ```
+
+  Biarkan `EMBED_BASE_URL=http://localhost:11434/v1` (default) dan atur
+  `LLM_*` ke server OpenAI-compatible pilihan Anda.
 
 ## Konfigurasi
 
