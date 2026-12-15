@@ -8,7 +8,7 @@ use crate::embeddings::EmbeddingClient;
 use crate::errors::AppError;
 use crate::history;
 use crate::ingestion;
-use crate::models::{Filters, JobStatus, Paper};
+use crate::models::{Filters, JobStatus, Paper, Source};
 use crate::papers;
 use crate::store;
 use crate::vector::{InMemoryVectorStore, VectorRecord, VectorStore};
@@ -18,6 +18,46 @@ const PREFILTER_LIMIT: usize = 40;
 const MAX_SELECTED_PAPERS: usize = 10;
 const MAX_RETRIEVED_CHUNKS: usize = 12;
 const DEFAULT_ANSWER_LENGTH: &str = "ringkas dan padat";
+const SEARCH_SOURCES: &[Source] = &[
+    Source::OpenAlex,
+    Source::Crossref,
+    Source::SemanticScholar,
+    Source::Arxiv,
+    Source::PubMed,
+    Source::EuropePmc,
+    Source::Doaj,
+];
+
+fn source_label(source: Source) -> &'static str {
+    match source {
+        Source::OpenAlex => "OpenAlex",
+        Source::Crossref => "Crossref",
+        Source::SemanticScholar => "Semantic Scholar",
+        Source::Arxiv => "arXiv",
+        Source::PubMed => "PubMed",
+        Source::EuropePmc => "Europe PMC",
+        Source::Doaj => "DOAJ",
+        Source::Upload => "Unggahan",
+    }
+}
+
+/// Dispatch to a source client with `match`, never an async trait object.
+async fn search_source(
+    state: &AppState,
+    source: Source,
+    query: &str,
+) -> Result<Vec<Paper>, AppError> {
+    match source {
+        Source::OpenAlex => state.openalex.search(query, 10).await,
+        Source::Crossref => state.crossref.search(query, 10).await,
+        Source::SemanticScholar => state.semantic_scholar.search(query, 10).await,
+        Source::Arxiv => state.arxiv.search(query, 10).await,
+        Source::PubMed => state.pubmed.search(query, 10).await,
+        Source::EuropePmc => state.europe_pmc.search(query, 10).await,
+        Source::Doaj => state.doaj.search(query, 10).await,
+        Source::Upload => Ok(Vec::new()),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchRequest {
@@ -147,28 +187,37 @@ async fn run_search_inner(
     let queries = state.llm.expand_queries(&question, 4).await?;
 
     let mut papers_found: Vec<Paper> = Vec::new();
-    let mut query_failures = 0usize;
-    for (index, query) in queries.iter().enumerate() {
-        let message = format!(
-            "mencari paper di OpenAlex ({}/{})",
-            index + 1,
-            queries.len()
-        );
-        progress(state, job_id, &message).await;
-        match state.openalex.search(query, 10).await {
-            Ok(mut found) => papers_found.append(&mut found),
-            Err(err) => {
-                query_failures += 1;
-                warnings.push(format!(
-                    "OpenAlex gagal untuk query \"{}\": {err}",
-                    truncate_chars(query, 60)
-                ));
+    let mut attempts = 0usize;
+    let mut failures = 0usize;
+    let total_sources = SEARCH_SOURCES.len();
+    for (query_index, query) in queries.iter().enumerate() {
+        for (source_index, source) in SEARCH_SOURCES.iter().enumerate() {
+            attempts += 1;
+            let message = format!(
+                "mencari paper di {} ({}/{}, query {}/{})",
+                source_label(*source),
+                source_index + 1,
+                total_sources,
+                query_index + 1,
+                queries.len()
+            );
+            progress(state, job_id, &message).await;
+            match search_source(state, *source, query).await {
+                Ok(mut found) => papers_found.append(&mut found),
+                Err(err) => {
+                    failures += 1;
+                    warnings.push(format!(
+                        "{} gagal untuk query \"{}\": {err}",
+                        source_label(*source),
+                        truncate_chars(query, 60)
+                    ));
+                }
             }
         }
     }
-    if query_failures == queries.len() && papers_found.is_empty() {
+    if failures == attempts && papers_found.is_empty() {
         return Err(AppError::External(format!(
-            "semua query OpenAlex gagal: {}",
+            "semua sumber gagal: {}",
             warnings.join("; ")
         )));
     }
@@ -603,6 +652,14 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("GET"))
+            .and(path("/crossref/works"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "status": "ok",
+                "message": {"total-results": 0, "items": []}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
             .and(path("/paper.pdf"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(b"%PDF-1.7\nmock"))
             .mount(&server)
@@ -629,6 +686,12 @@ mod tests {
             "EMBED_MODEL" => Some("test-model".to_string()),
             "CONTACT_EMAIL" => Some("test@example.com".to_string()),
             "OPENALEX_BASE_URL" => Some(server.uri()),
+            "CROSSREF_BASE_URL" => Some(format!("{}/crossref", server.uri())),
+            "SEMANTIC_SCHOLAR_BASE_URL" => Some(server.uri()),
+            "ARXIV_BASE_URL" => Some(server.uri()),
+            "PUBMED_BASE_URL" => Some(server.uri()),
+            "EUROPE_PMC_BASE_URL" => Some(server.uri()),
+            "DOAJ_BASE_URL" => Some(server.uri()),
             "DATA_DIR" => Some(data_dir.clone()),
             _ => None,
         });
@@ -658,6 +721,19 @@ mod tests {
         assert_eq!(result.sources.len(), 1);
         assert_eq!(result.sources[0].citations[0].page, Some(1));
         assert_eq!(result.sources[0].citations[0].key, "S1");
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("gagal untuk query")),
+            "sumber yang gagal harus menjadi peringatan, bukan kegagalan: {:?}",
+            result.warnings
+        );
+        assert!(
+            result.warnings.iter().any(|warning| warning.contains("PubMed")),
+            "peringatan sumber lain harus tetap dilaporkan: {:?}",
+            result.warnings
+        );
 
         sqlx::query("DELETE FROM jobs WHERE id = ?")
             .bind(&job_id)

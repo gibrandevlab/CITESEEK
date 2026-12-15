@@ -1,13 +1,16 @@
 mod answer;
 mod api;
+mod arxiv;
 mod chat;
 mod collections;
 mod compare;
 mod config;
 mod crossref;
 mod db;
+mod doaj;
 mod embeddings;
 mod errors;
+mod europe_pmc;
 mod export;
 mod history;
 mod ingestion;
@@ -16,9 +19,13 @@ mod models;
 mod openalex;
 mod papers;
 mod prompts;
+mod pubmed;
 mod search;
+mod semantic_scholar;
+mod source_http;
 mod store;
 mod vector;
+mod xml;
 
 #[cfg(test)]
 mod e2e_tests;
@@ -28,12 +35,18 @@ use std::time::Duration;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, patch, post};
 use axum::{response::Html, Json, Router};
+use arxiv::ArxivClient;
 use config::Config;
+use crossref::CrossrefClient;
 use embeddings::EmbeddingClient;
+use doaj::DoajClient;
+use europe_pmc::EuropePmcClient;
 use errors::AppError;
 use ingestion::PdfConverter;
 use llm::LlmClient;
 use openalex::OpenAlexClient;
+use pubmed::PubMedClient;
+use semantic_scholar::SemanticScholarClient;
 use serde_json::json;
 use sqlx::MySqlPool;
 
@@ -42,6 +55,12 @@ pub struct AppState {
     pub config: Config,
     pub db: MySqlPool,
     pub openalex: OpenAlexClient,
+    pub crossref: CrossrefClient,
+    pub semantic_scholar: SemanticScholarClient,
+    pub arxiv: ArxivClient,
+    pub pubmed: PubMedClient,
+    pub europe_pmc: EuropePmcClient,
+    pub doaj: DoajClient,
     pub llm: LlmClient,
     pub embed: EmbeddingClient,
     pub converter: PdfConverter,
@@ -56,6 +75,26 @@ impl AppState {
             &config.openalex_api_key,
             &config.contact_email,
         )?;
+        let crossref = CrossrefClient::new(
+            &config.crossref_base_url,
+            &config.contact_email,
+        )?;
+        let semantic_scholar = SemanticScholarClient::new(
+            &config.semantic_scholar_base_url,
+            &config.semantic_scholar_api_key,
+            &config.contact_email,
+        )?;
+        let arxiv = ArxivClient::new(&config.arxiv_base_url, &config.contact_email)?;
+        let pubmed = PubMedClient::new(
+            &config.pubmed_base_url,
+            &config.ncbi_api_key,
+            &config.contact_email,
+        )?;
+        let europe_pmc = EuropePmcClient::new(
+            &config.europe_pmc_base_url,
+            &config.contact_email,
+        )?;
+        let doaj = DoajClient::new(&config.doaj_base_url, &config.contact_email)?;
         let llm = LlmClient::from_config(&config)?;
         let embed = EmbeddingClient::from_config(&config)?;
         let converter = PdfConverter::new(config.python_bin.clone());
@@ -68,6 +107,12 @@ impl AppState {
             config,
             db,
             openalex,
+            crossref,
+            semantic_scholar,
+            arxiv,
+            pubmed,
+            europe_pmc,
+            doaj,
             llm,
             embed,
             converter,

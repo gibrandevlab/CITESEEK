@@ -145,6 +145,11 @@ async fn mocked_end_to_end_search_save_upload_chat_and_quote() {
         "CONTACT_EMAIL" => Some("test@example.com".to_string()),
         "OPENALEX_BASE_URL" => Some(server.uri()),
         "CROSSREF_BASE_URL" => Some(server.uri()),
+        "SEMANTIC_SCHOLAR_BASE_URL" => Some(server.uri()),
+        "ARXIV_BASE_URL" => Some(server.uri()),
+        "PUBMED_BASE_URL" => Some(server.uri()),
+        "EUROPE_PMC_BASE_URL" => Some(server.uri()),
+        "DOAJ_BASE_URL" => Some(server.uri()),
         "DATA_DIR" => Some(data_dir.clone()),
         _ => None,
     });
