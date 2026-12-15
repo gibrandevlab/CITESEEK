@@ -168,3 +168,12 @@ melewati dirinya sendiri bila `DATABASE_URL` tidak tersedia. `cargo clippy
 - Ketersediaan dan batas laju bergantung pada layanan pihak ketiga; tanpa
   `CONTACT_EMAIL` sebagian sumber membatasi laju lebih ketat.
 - Hasil arXiv adalah preprint dan bisa berbeda dari versi terbit.
+
+## Lisensi
+
+CiteSeek dilisensikan di bawah **GNU Affero General Public License v3.0
+(AGPL-3.0)**. Teks lisensi lengkap ada di [`LICENSE`](LICENSE).
+
+AGPL-3.0 mewajibkan siapa pun yang mendistribusikan atau menyediakan versi
+modifikasi CiteSeek sebagai layanan jaringan untuk menawarkan kode sumber
+yang sesuai kepada pengguna layanan tersebut.
