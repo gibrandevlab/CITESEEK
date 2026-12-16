@@ -47,6 +47,9 @@ pub struct ChatResponse {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub reused: bool,
+    /// Model used for the query embedding; not part of the wire payload.
+    #[serde(skip)]
+    pub embed_model: Option<String>,
 }
 
 async fn progress(state: &AppState, job_id: &str, message: &str) {
@@ -124,6 +127,7 @@ async fn run_chat_inner(
             "koleksi ini belum memiliki paper".to_string(),
         ));
     }
+    let current_model = state.embed.resolve_model().await?;
     if !request.rerun
         && request.history.is_empty()
         && let Some(entry) = history::find_reusable(
@@ -134,7 +138,7 @@ async fn run_chat_inner(
                 question: &message,
                 filters_json: None,
                 llm_model: &state.config.llm_model,
-                embed_model: &state.config.embed_model,
+                embed_model: &current_model,
                 paper_ids: &papers
                     .iter()
                     .filter_map(|paper| paper.id.clone())
@@ -151,6 +155,7 @@ async fn run_chat_inner(
             sources,
             warnings: Vec::new(),
             reused: true,
+            embed_model: None,
         });
     }
 
@@ -158,7 +163,7 @@ async fn run_chat_inner(
     let standalone = rewrite_followup(state, &request.history, &message).await?;
     progress(state, job_id, "mencari kutipan yang relevan di koleksi").await;
 
-    let query_vector = state.embed.embed_one(&standalone).await?;
+    let (query_vector, embed_model) = state.embed.embed_one_with_model(&standalone).await?;
     let mut paper_ids: Vec<String> = Vec::new();
     let mut papers_by_id: HashMap<String, Paper> = HashMap::new();
     for paper in papers {
@@ -173,7 +178,7 @@ async fn run_chat_inner(
         ));
     }
     let stored_chunks =
-        store::load_chunks_with_vectors(&state.db, &paper_ids, state.embed.model()).await?;
+        store::load_chunks_with_vectors(&state.db, &paper_ids, &embed_model).await?;
     if stored_chunks.is_empty() {
         return Err(AppError::BadRequest(
             "koleksi ini belum memiliki teks yang bisa dicari".to_string(),
@@ -229,6 +234,7 @@ async fn run_chat_inner(
         sources: result.sources,
         warnings: result.warnings,
         reused: false,
+        embed_model: Some(embed_model),
     })
 }
 
@@ -268,7 +274,12 @@ pub async fn run_chat_job(state: AppState, job_id: String, request: ChatRequest)
                             sources: response.sources.clone(),
                             filters_json: None,
                             llm_model: Some(state.config.llm_model.clone()),
-                            embed_model: Some(state.config.embed_model.clone()),
+                            embed_model: Some(
+                                response
+                                    .embed_model
+                                    .clone()
+                                    .unwrap_or_else(|| state.config.embed_model.clone()),
+                            ),
                             paper_ids,
                         },
                     )

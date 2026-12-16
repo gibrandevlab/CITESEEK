@@ -216,11 +216,12 @@ async fn select_chunks(
     state: &AppState,
     paper_id: &str,
     query_vector: &[f32],
+    model: &str,
 ) -> Result<Vec<Chunk>, AppError> {
     let stored = store::load_chunks_with_vectors(
         &state.db,
         &[paper_id.to_string()],
-        state.embed.model(),
+        model,
     )
     .await?;
     if stored.is_empty() {
@@ -373,7 +374,7 @@ async fn run_compare_inner(
         .filter(|text| !text.is_empty())
         .unwrap_or(DEFAULT_COMPARE_QUERY);
     progress(state, job_id, "mengambil kutipan yang relevan dari tiap paper").await;
-    let query_vector = state.embed.embed_one(query).await?;
+    let (query_vector, embed_model) = state.embed.embed_one_with_model(query).await?;
     let paper_count = papers.len();
     let mut prepared: Vec<(Paper, Vec<Chunk>)> = Vec::with_capacity(paper_count);
     for (index, paper) in papers.into_iter().enumerate() {
@@ -381,7 +382,7 @@ async fn run_compare_inner(
             .id
             .clone()
             .ok_or_else(|| AppError::Internal("paper tanpa id dalam perbandingan".to_string()))?;
-        let chunks = select_chunks(state, &paper_id, &query_vector).await?;
+        let chunks = select_chunks(state, &paper_id, &query_vector, &embed_model).await?;
         prepared.push((paper, chunks));
         progress(
             state,

@@ -335,8 +335,9 @@ async fn vectors_for_chunks(
     embed: &EmbeddingClient,
     file_hash: &str,
     chunks: &[NewChunk],
-) -> Result<Vec<Vec<f32>>, AppError> {
-    let stored = store::load_file_vectors(pool, file_hash, embed.model()).await?;
+    model: &str,
+) -> Result<(Vec<Vec<f32>>, String), AppError> {
+    let stored = store::load_file_vectors(pool, file_hash, model).await?;
     let mut by_index: HashMap<i64, Vec<f32>> = HashMap::new();
     for (index, vector) in stored {
         by_index.entry(index).or_insert(vector);
@@ -346,13 +347,17 @@ async fn vectors_for_chunks(
             .iter()
             .all(|chunk| by_index.contains_key(&chunk.chunk_index))
     {
-        return Ok(chunks
-            .iter()
-            .filter_map(|chunk| by_index.get(&chunk.chunk_index).cloned())
-            .collect());
+        return Ok((
+            chunks
+                .iter()
+                .filter_map(|chunk| by_index.get(&chunk.chunk_index).cloned())
+                .collect(),
+            model.to_string(),
+        ));
     }
     let texts: Vec<String> = chunks.iter().map(|chunk| chunk.text.clone()).collect();
-    embed.embed(&texts).await
+    let output = embed.embed_with_model(&texts).await?;
+    Ok((output.vectors, output.model))
 }
 
 /// Persist an uploaded PDF under `DATA_DIR/pdfs/<sha256>.pdf` after checking
@@ -394,8 +399,9 @@ async fn ingest_stored_pdf(
         .id
         .clone()
         .ok_or_else(|| AppError::BadRequest("paper tanpa id".to_string()))?;
+    let current_model = embed.resolve_model().await?;
     if paper.file_hash.as_deref() == Some(hash.as_str())
-        && store::paper_ingested(pool, &paper_id, embed.model()).await?
+        && store::paper_ingested(pool, &paper_id, &current_model).await?
     {
         return Ok(IngestResult {
             file_hash: hash,
@@ -412,7 +418,7 @@ async fn ingest_stored_pdf(
         ));
     }
     let chunks = drafts_to_new_chunks(&drafts);
-    let vectors = vectors_for_chunks(pool, embed, &hash, &chunks).await?;
+    let (vectors, used_model) = vectors_for_chunks(pool, embed, &hash, &chunks, &current_model).await?;
     if vectors.len() != chunks.len() {
         return Err(AppError::InvalidResponse(format!(
             "jumlah vektor {} tidak cocok dengan jumlah chunk {}",
@@ -422,7 +428,7 @@ async fn ingest_stored_pdf(
     }
     paper.file_hash = Some(hash.clone());
     paper.abstract_only = false;
-    store::save_paper_chunks(pool, paper, &hash, embed.model(), &chunks, &vectors).await?;
+    store::save_paper_chunks(pool, paper, &hash, &used_model, &chunks, &vectors).await?;
     Ok(IngestResult {
         file_hash: hash,
         chunk_count: chunks.len(),
@@ -489,8 +495,9 @@ pub async fn ingest_abstract(
         (false, false) => format!("{title}\n\n{abstract_text}"),
     };
     let hash = sha256_hex(text.as_bytes());
+    let current_model = embed.resolve_model().await?;
     if paper.file_hash.as_deref() == Some(hash.as_str())
-        && store::paper_ingested(pool, &paper_id, embed.model()).await?
+        && store::paper_ingested(pool, &paper_id, &current_model).await?
     {
         return Ok(IngestResult {
             file_hash: hash,
@@ -504,10 +511,10 @@ pub async fn ingest_abstract(
         text,
         is_abstract: true,
     }];
-    let vectors = vectors_for_chunks(pool, embed, &hash, &chunks).await?;
+    let (vectors, used_model) = vectors_for_chunks(pool, embed, &hash, &chunks, &current_model).await?;
     paper.file_hash = Some(hash.clone());
     paper.abstract_only = true;
-    store::save_paper_chunks(pool, paper, &hash, embed.model(), &chunks, &vectors).await?;
+    store::save_paper_chunks(pool, paper, &hash, &used_model, &chunks, &vectors).await?;
     Ok(IngestResult {
         file_hash: hash,
         chunk_count: 1,

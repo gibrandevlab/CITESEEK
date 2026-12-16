@@ -218,7 +218,8 @@ pub async fn save_paper_to_collection(
         .clone()
         .ok_or_else(|| AppError::Internal("paper tanpa id".to_string()))?;
     let stored = store::get_paper(&state.db, &paper_id).await?;
-    let already = store::paper_ingested(&state.db, &paper_id, state.embed.model()).await?;
+    let current_model = state.embed.resolve_model().await?;
+    let already = store::paper_ingested(&state.db, &paper_id, &current_model).await?;
     let stored_fulltext = stored
         .as_ref()
         .is_some_and(|existing| !existing.abstract_only && existing.file_hash.is_some());

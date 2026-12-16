@@ -38,6 +38,13 @@ fn truncate_chars(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
+#[derive(Debug, Clone)]
+pub struct EmbeddingOutput {
+    pub vectors: Vec<Vec<f32>>,
+    /// Model name actually sent in the embedding request(s).
+    pub model: String,
+}
+
 /// Client for an OpenAI-compatible `/embeddings` endpoint. Inputs are split
 /// into batches and at most three requests run concurrently.
 #[derive(Clone)]
@@ -96,7 +103,10 @@ impl EmbeddingClient {
         &self.model
     }
 
-    async fn embed_batch(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, AppError> {
+    async fn embed_batch(
+        &self,
+        texts: Vec<String>,
+    ) -> Result<(Vec<Vec<f32>>, String), AppError> {
         let permit = self
             .semaphore
             .acquire()
@@ -168,7 +178,7 @@ impl EmbeddingClient {
             }
             if vectors.len() == texts.len() {
                 drop(permit);
-                return Ok(vectors);
+                return Ok((vectors, candidate.model_name));
             }
         }
         Err(AppError::External(last_error))
@@ -202,17 +212,35 @@ impl EmbeddingClient {
             .collect())
     }
 
-    /// Embed all `texts`, preserving their order.
-    pub async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, AppError> {
+    /// Model name that the next request would use, without making a request.
+    pub async fn resolve_model(&self) -> Result<String, AppError> {
+        if let Some(pool) = &self.db {
+            let candidates = crate::ai::active_credentials(pool, "embedding").await?;
+            if let Some(first) = candidates.first() {
+                return Ok(first.model_name.clone());
+            }
+        }
+        Ok(self.model.clone())
+    }
+
+    /// Embed all `texts`, preserving their order, and report the model that
+    /// actually handled the request.
+    pub async fn embed_with_model(
+        &self,
+        texts: &[String],
+    ) -> Result<EmbeddingOutput, AppError> {
         if texts.is_empty() {
-            return Ok(Vec::new());
+            return Ok(EmbeddingOutput {
+                vectors: Vec::new(),
+                model: self.resolve_model().await?,
+            });
         }
         let batches: Vec<Vec<String>> = texts
             .chunks(BATCH_SIZE)
             .map(|chunk| chunk.to_vec())
             .collect();
         let client = self.clone();
-        let results: Vec<Result<Vec<Vec<f32>>, AppError>> = stream::iter(batches)
+        let results: Vec<Result<(Vec<Vec<f32>>, String), AppError>> = stream::iter(batches)
             .map(|batch| {
                 let client = client.clone();
                 async move { client.embed_batch(batch).await }
@@ -221,16 +249,45 @@ impl EmbeddingClient {
             .collect()
             .await;
         let mut vectors = Vec::with_capacity(texts.len());
+        let mut model: Option<String> = None;
         for result in results {
-            vectors.extend(result?);
+            let (batch_vectors, batch_model) = result?;
+            if let Some(existing) = &model
+                && existing != &batch_model
+            {
+                return Err(AppError::InvalidResponse(format!(
+                    "provider embedding mengembalikan model berbeda dalam satu panggilan: \
+                     {existing} dan {batch_model}"
+                )));
+            }
+            model = Some(batch_model);
+            vectors.extend(batch_vectors);
         }
-        Ok(vectors)
+        Ok(EmbeddingOutput {
+            vectors,
+            model: model.unwrap_or_default(),
+        })
+    }
+
+    /// Embed all `texts`, preserving their order.
+    pub async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, AppError> {
+        Ok(self.embed_with_model(texts).await?.vectors)
     }
 
     pub async fn embed_one(&self, text: &str) -> Result<Vec<f32>, AppError> {
-        let mut vectors = self.embed(&[text.to_string()]).await?;
-        vectors
+        let mut output = self.embed_with_model(&[text.to_string()]).await?;
+        output
+            .vectors
             .pop()
             .ok_or_else(|| AppError::InvalidResponse("embedding kosong".to_string()))
+    }
+
+    pub async fn embed_one_with_model(&self, text: &str) -> Result<(Vec<f32>, String), AppError> {
+        let mut output = self.embed_with_model(&[text.to_string()]).await?;
+        let vector = output
+            .vectors
+            .pop()
+            .ok_or_else(|| AppError::InvalidResponse("embedding kosong".to_string()))?;
+        Ok((vector, output.model))
     }
 }
