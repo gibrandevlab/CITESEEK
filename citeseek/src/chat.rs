@@ -11,6 +11,7 @@ use crate::history;
 use crate::llm::ChatMessage;
 use crate::models::{JobStatus, Paper};
 use crate::prompts::fill_followup_prompt;
+use crate::sessions;
 use crate::store;
 use crate::vector::{InMemoryVectorStore, VectorHit, VectorRecord, VectorStore};
 
@@ -360,10 +361,27 @@ async fn run_chat_inner(
 /// Run the collection chat pipeline for a job. Only papers in the selected
 /// collection are ever loaded for retrieval.
 pub async fn run_chat_job(state: AppState, job_id: String, request: ChatRequest) {
+    let session_id = match sessions::create_session(
+        &state.db,
+        "chat",
+        &request.message,
+        Some(&request.collection_id),
+        None,
+        Some(&state.config.llm_model),
+        Some(&state.config.embed_model),
+    )
+    .await
+    {
+        Ok(id) => Some(id),
+        Err(err) => {
+            tracing::warn!(job_id, error = %err, "gagal membuat sesi chat");
+            None
+        }
+    };
     match run_chat_inner(&state, &job_id, &request).await {
         Ok(response) => match serde_json::to_string(&response) {
             Ok(result_json) => {
-                if !response.reused {
+                if let Some(session_id) = session_id.as_deref() {
                     let paper_ids = match collections::list_collection_papers(
                         &state.db,
                         &request.collection_id,
@@ -383,28 +401,38 @@ pub async fn run_chat_job(state: AppState, job_id: String, request: ChatRequest)
                             Vec::new()
                         }
                     };
-                    if let Err(err) = history::save_history(
+                    let snapshot = match sessions::chat_snapshot_json(
+                        &request,
+                        &response,
+                        Some(&state.config.llm_model),
+                    ) {
+                        Ok(snapshot) => Some(snapshot),
+                        Err(err) => {
+                            tracing::warn!(job_id, error = %err, "gagal serialisasi snapshot chat");
+                            None
+                        }
+                    };
+                    let sources_json = serde_json::to_string(&response.sources)
+                        .unwrap_or_else(|_| "[]".to_string());
+                    let embed_model = response
+                        .embed_model
+                        .as_deref()
+                        .or(Some(state.config.embed_model.as_str()));
+                    if let Err(err) = sessions::complete_session(
                         &state.db,
-                        history::NewHistory {
-                            kind: "chat".to_string(),
-                            collection_id: Some(request.collection_id.clone()),
-                            question: response.question.clone(),
-                            answer: response.answer.clone(),
-                            sources: response.sources.clone(),
-                            filters_json: None,
-                            llm_model: Some(state.config.llm_model.clone()),
-                            embed_model: Some(
-                                response
-                                    .embed_model
-                                    .clone()
-                                    .unwrap_or_else(|| state.config.embed_model.clone()),
-                            ),
-                            paper_ids,
-                        },
+                        session_id,
+                        "done",
+                        &response.answer,
+                        &sources_json,
+                        &paper_ids,
+                        None,
+                        Some(&state.config.llm_model),
+                        embed_model,
+                        snapshot.as_deref(),
                     )
                     .await
                     {
-                        tracing::warn!(job_id, error = %err, "gagal menyimpan riwayat chat");
+                        tracing::warn!(job_id, error = %err, "gagal menyimpan sesi chat");
                     }
                 }
                 if let Err(err) =
@@ -414,6 +442,16 @@ pub async fn run_chat_job(state: AppState, job_id: String, request: ChatRequest)
                 }
             }
             Err(err) => {
+                if let Some(session_id) = session_id.as_deref()
+                    && let Err(session_err) = sessions::fail_session(
+                        &state.db,
+                        session_id,
+                        &format!("gagal serialisasi hasil: {err}"),
+                    )
+                    .await
+                {
+                    tracing::warn!(job_id, error = %session_err, "gagal menandai sesi chat gagal");
+                }
                 if let Err(db_err) = store::fail_job(
                     &state.db,
                     &job_id,
@@ -427,6 +465,12 @@ pub async fn run_chat_job(state: AppState, job_id: String, request: ChatRequest)
             }
         },
         Err(err) => {
+            if let Some(session_id) = session_id.as_deref()
+                && let Err(session_err) =
+                    sessions::fail_session(&state.db, session_id, &err.to_string()).await
+            {
+                tracing::warn!(job_id, error = %session_err, "gagal menandai sesi chat gagal");
+            }
             if let Err(db_err) = store::fail_job(&state.db, &job_id, "gagal", &err.to_string()).await
             {
                 tracing::error!(job_id, error = %db_err, "gagal menyimpan error job chat");

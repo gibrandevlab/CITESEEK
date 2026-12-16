@@ -19,6 +19,7 @@ pub fn normalize_paper_ids(ids: &[String]) -> Vec<String> {
     normalized
 }
 
+#[allow(dead_code)]
 fn paper_ids_json(ids: &[String]) -> String {
     let normalized = normalize_paper_ids(ids);
     serde_json::to_string(&normalized).unwrap_or_else(|_| "[]".to_string())
@@ -50,6 +51,7 @@ pub fn matches(
     normalize_paper_ids(&stored) == normalize_paper_ids(paper_ids)
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct NewHistory {
     pub kind: String,
@@ -63,6 +65,7 @@ pub struct NewHistory {
     pub paper_ids: Vec<String>,
 }
 
+#[allow(dead_code)]
 pub async fn save_history(pool: &SqlitePool, entry: NewHistory) -> Result<String, AppError> {
     let id = Uuid::new_v4().to_string();
     let sources_json = serde_json::to_string(&entry.sources)?;
@@ -100,6 +103,9 @@ fn history_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<HistoryEntry, AppEr
         embed_model: row.try_get("embed_model")?,
         paper_ids_json: row.try_get("paper_ids_json")?,
         created_at: row.try_get("created_at")?,
+        session_title: row.try_get("session_title")?,
+        status: row.try_get("status")?,
+        results_json: row.try_get("results_json")?,
     })
 }
 
@@ -111,7 +117,8 @@ pub async fn list_history(
     kind: Option<&str>,
 ) -> Result<Vec<HistoryEntry>, AppError> {
     let columns = "id, collection_id, kind, question, answer, sources_json, \
-         filters_json, llm_model, embed_model, paper_ids_json, \
+         filters_json, llm_model, embed_model, paper_ids_json, session_title, \
+         status, results_json, \
          strftime('%Y-%m-%dT%H:%M:%S', created_at) AS created_at";
     let rows = match (collection_id, kind) {
         (Some(collection_id), Some(kind)) => {
@@ -172,6 +179,9 @@ pub async fn find_reusable(
 ) -> Result<Option<HistoryEntry>, AppError> {
     let candidates = list_history(pool, key.collection_id, Some(key.kind)).await?;
     for entry in candidates {
+        if entry.status != "done" {
+            continue;
+        }
         if matches(
             &entry,
             key.question,
@@ -222,6 +232,9 @@ mod tests {
             ))
             .unwrap(),
             created_at: "2026-01-01T00:00:00".to_string(),
+            session_title: None,
+            status: "done".to_string(),
+            results_json: None,
         }
     }
 

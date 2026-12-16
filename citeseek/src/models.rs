@@ -215,6 +215,15 @@ pub struct HistoryEntry {
     pub embed_model: Option<String>,
     pub paper_ids_json: String,
     pub created_at: String,
+    /// User-facing session title; NULL for legacy rows (derive from question).
+    #[serde(default)]
+    pub session_title: Option<String>,
+    /// running | done | partial | failed. Legacy rows default to done.
+    #[serde(default)]
+    pub status: String,
+    /// Full search/chat snapshot JSON for persisted sessions.
+    #[serde(default)]
+    pub results_json: Option<String>,
 }
 
 #[cfg(test)]

@@ -1,17 +1,20 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 
 use futures::stream::{self, StreamExt};
 
 use crate::answer::SourceGroup;
 use crate::embeddings::EmbeddingClient;
 use crate::errors::AppError;
-use crate::history;
 use crate::ingestion;
 use crate::llm::QueryExpansion;
 use crate::models::{Filters, JobStatus, Paper, Source};
 use crate::papers;
 use crate::query_lang::{self, QueryLang};
+use crate::sessions;
 use crate::store;
 use crate::vector::{InMemoryVectorStore, VectorRecord, VectorStore};
 use crate::AppState;
@@ -41,6 +44,69 @@ fn source_label(source: Source) -> &'static str {
         Source::EuropePmc => "Europe PMC",
         Source::Doaj => "DOAJ",
         Source::Upload => "Unggahan",
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceDescriptor {
+    pub id: String,
+    pub label: String,
+}
+
+/// Progressive search events, serialized as `{"event": "<name>", ...}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum SearchEvent {
+    Started {
+        session_id: String,
+        question: String,
+        sources: Vec<SourceDescriptor>,
+    },
+    SourceDone {
+        source: String,
+        label: String,
+        papers: Vec<Paper>,
+        #[serde(default)]
+        warning: Option<String>,
+    },
+    SourceFailed {
+        source: String,
+        label: String,
+        warning: String,
+    },
+    Scoring {
+        candidates: usize,
+    },
+    Final {
+        session_id: String,
+        response: SearchResponse,
+    },
+    Error {
+        session_id: String,
+        message: String,
+    },
+}
+
+impl SearchEvent {
+    pub fn event_name(&self) -> &'static str {
+        match self {
+            SearchEvent::Started { .. } => "started",
+            SearchEvent::SourceDone { .. } => "source_done",
+            SearchEvent::SourceFailed { .. } => "source_failed",
+            SearchEvent::Scoring { .. } => "scoring",
+            SearchEvent::Final { .. } => "final",
+            SearchEvent::Error { .. } => "error",
+        }
+    }
+}
+
+async fn emit(events: Option<&mpsc::Sender<SearchEvent>>, event: SearchEvent) {
+    if let Some(sender) = events
+        && sender.send(event).await.is_err()
+    {
+        // Receiver disconnected (client closed the stream); the pipeline keeps
+        // running so the session still gets persisted.
+        tracing::debug!("penerima event pencarian sudah ditutup");
     }
 }
 
@@ -122,7 +188,10 @@ pub fn ensure_paper_id(paper: &mut Paper) {
     paper.id = Some(format!("local-{}", &hash[..32]));
 }
 
-async fn progress(state: &AppState, job_id: &str, message: &str) {
+async fn progress(state: &AppState, job_id: Option<&str>, message: &str) {
+    let Some(job_id) = job_id else {
+        return;
+    };
     if let Err(err) = store::update_job(&state.db, job_id, JobStatus::Running, message).await {
         tracing::warn!(job_id, error = %err, "gagal memperbarui progres job");
     }
@@ -321,10 +390,50 @@ async fn rank_by_embedding(
     })
 }
 
+struct SourceOutcome {
+    source: Source,
+    papers: Vec<Paper>,
+    errors: Vec<String>,
+    attempts: usize,
+}
+
+/// Papers from one source that have not been sent in an earlier `source_done`
+/// event, deduped by normalized DOI first and normalized title otherwise.
+fn incremental_new_papers(
+    papers: &[Paper],
+    seen_dois: &mut HashSet<String>,
+    seen_titles: &mut HashSet<String>,
+) -> Vec<Paper> {
+    let mut new_papers = Vec::new();
+    for paper in papers {
+        let doi_key = paper.doi.as_deref().and_then(papers::normalize_doi);
+        let title_key = papers::normalized_title(&paper.title);
+        let duplicate = doi_key
+            .as_ref()
+            .is_some_and(|key| seen_dois.contains(key))
+            || (!title_key.is_empty() && seen_titles.contains(&title_key));
+        if duplicate {
+            continue;
+        }
+        if let Some(key) = &doi_key {
+            seen_dois.insert(key.clone());
+        }
+        if !title_key.is_empty() {
+            seen_titles.insert(title_key);
+        }
+        let mut fresh = paper.clone();
+        fresh.similarity = None;
+        new_papers.push(fresh);
+    }
+    new_papers
+}
+
 async fn run_search_inner(
     state: &AppState,
-    job_id: &str,
+    job_id: Option<&str>,
+    session_id: &str,
     request: &SearchRequest,
+    events: Option<&mpsc::Sender<SearchEvent>>,
 ) -> Result<SearchResponse, AppError> {
     let question = request.question.trim().to_string();
     if question.is_empty() {
@@ -332,6 +441,22 @@ async fn run_search_inner(
             "pertanyaan tidak boleh kosong".to_string(),
         ));
     }
+    let sources: Vec<SourceDescriptor> = SEARCH_SOURCES
+        .iter()
+        .map(|source| SourceDescriptor {
+            id: source.as_str().to_string(),
+            label: source_label(*source).to_string(),
+        })
+        .collect();
+    emit(
+        events,
+        SearchEvent::Started {
+            session_id: session_id.to_string(),
+            question: question.clone(),
+            sources,
+        },
+    )
+    .await;
     let mut warnings: Vec<String> = Vec::new();
 
     progress(state, job_id, "memperluas pertanyaan dan menyiapkan varian EN/ID").await;
@@ -354,10 +479,21 @@ async fn run_search_inner(
         );
     }
 
-    let mut papers_found: Vec<Paper> = Vec::new();
-    let mut failures: Vec<(Source, String)> = Vec::new();
+    // Group query variants by source so one source emits exactly one
+    // source_done/source_failed event with its collapsed warning.
+    let mut grouped: Vec<(Source, Vec<String>)> = Vec::new();
+    for (source, query) in tasks {
+        if let Some((_, queries)) = grouped
+            .iter_mut()
+            .find(|(existing, _)| *existing == source)
+        {
+            queries.push(query);
+        } else {
+            grouped.push((source, vec![query]));
+        }
+    }
     let total_sources = SEARCH_SOURCES.len();
-    let task_count = tasks.len();
+    let task_count: usize = grouped.iter().map(|(_, queries)| queries.len()).sum();
     progress(
         state,
         job_id,
@@ -367,48 +503,87 @@ async fn run_search_inner(
         ),
     )
     .await;
-    let results: Vec<(Source, String, Result<Vec<Paper>, AppError>)> = stream::iter(tasks)
-        .map(|(source, query)| async move {
-            let found = search_source(state, source, &query).await;
-            (source, query, found)
+    let outcomes: Vec<SourceOutcome> = stream::iter(grouped)
+        .map(|(source, queries)| async move {
+            let mut papers = Vec::new();
+            let mut errors = Vec::new();
+            let attempts = queries.len();
+            for query in queries {
+                match search_source(state, source, &query).await {
+                    Ok(mut found) => papers.append(&mut found),
+                    Err(err) => {
+                        tracing::warn!(
+                            source = source_label(source),
+                            query = %truncate_chars(&query, 120),
+                            error = %err,
+                            "query sumber gagal"
+                        );
+                        errors.push(err.to_string());
+                    }
+                }
+            }
+            SourceOutcome {
+                source,
+                papers,
+                errors,
+                attempts,
+            }
         })
         .buffer_unordered(MAX_CONCURRENT_SOURCE_CALLS)
         .collect()
         .await;
-    let attempts = results.len();
-    for (source, query, result) in results {
-        match result {
-            Ok(mut found) => papers_found.append(&mut found),
-            Err(err) => {
-                tracing::warn!(
-                    source = source_label(source),
-                    query = %truncate_chars(&query, 120),
-                    error = %err,
-                    "query sumber gagal"
-                );
-                failures.push((source, err.to_string()));
-            }
-        }
-    }
-    let mut grouped_failures: Vec<(Source, Vec<String>)> = Vec::new();
-    for (source, message) in failures {
-        if let Some((_, messages)) = grouped_failures
-            .iter_mut()
-            .find(|(existing, _)| *existing == source)
-        {
-            messages.push(message);
+
+    let mut papers_found: Vec<Paper> = Vec::new();
+    let mut total_attempts = 0usize;
+    let mut total_failures = 0usize;
+    let mut seen_dois: HashSet<String> = HashSet::new();
+    let mut seen_titles: HashSet<String> = HashSet::new();
+    for outcome in outcomes {
+        total_attempts += outcome.attempts;
+        total_failures += outcome.errors.len();
+        let warning = if outcome.errors.is_empty() {
+            None
         } else {
-            grouped_failures.push((source, vec![message]));
+            Some(collapse_source_failure(outcome.source, &outcome.errors))
+        };
+        if let Some(warning) = &warning {
+            warnings.push(warning.clone());
         }
+        let new_papers =
+            incremental_new_papers(&outcome.papers, &mut seen_dois, &mut seen_titles);
+        let source = outcome.source.as_str().to_string();
+        let label = source_label(outcome.source).to_string();
+        let all_failed = outcome.attempts > 0
+            && outcome.errors.len() == outcome.attempts
+            && outcome.papers.is_empty();
+        if all_failed {
+            let warning = warning.unwrap_or_else(|| {
+                collapse_source_failure(outcome.source, &outcome.errors)
+            });
+            emit(
+                events,
+                SearchEvent::SourceFailed {
+                    source,
+                    label,
+                    warning,
+                },
+            )
+            .await;
+        } else {
+            emit(
+                events,
+                SearchEvent::SourceDone {
+                    source,
+                    label,
+                    papers: new_papers,
+                    warning,
+                },
+            )
+            .await;
+        }
+        papers_found.extend(outcome.papers);
     }
-    let failure_count: usize = grouped_failures
-        .iter()
-        .map(|(_, messages)| messages.len())
-        .sum();
-    for (source, messages) in &grouped_failures {
-        warnings.push(collapse_source_failure(*source, messages));
-    }
-    if failure_count == attempts && papers_found.is_empty() {
+    if total_attempts == total_failures && papers_found.is_empty() {
         return Err(AppError::External(format!(
             "semua sumber gagal: {}",
             warnings.join("; ")
@@ -435,6 +610,13 @@ async fn run_search_inner(
         ));
     }
 
+    emit(
+        events,
+        SearchEvent::Scoring {
+            candidates: candidates.len(),
+        },
+    )
+    .await;
     progress(
         state,
         job_id,
@@ -463,40 +645,130 @@ async fn run_search_inner(
     })
 }
 
-/// Run the search pipeline for a job, recording progress and result in
-/// SQLite. Errors are stored on the job instead of escaping the task.
+async fn persist_search_session(
+    state: &AppState,
+    session_id: &str,
+    request: &SearchRequest,
+    response: &SearchResponse,
+) {
+    if session_id.is_empty() {
+        return;
+    }
+    let filters_json = serde_json::to_string(&request.filters).ok();
+    let sources_json =
+        serde_json::to_string(&response.sources).unwrap_or_else(|_| "[]".to_string());
+    let snapshot = match sessions::search_snapshot_json(
+        request,
+        response,
+        Some(&state.config.llm_model),
+    ) {
+        Ok(snapshot) => Some(snapshot),
+        Err(err) => {
+            tracing::warn!(error = %err, "gagal serialisasi snapshot pencarian");
+            None
+        }
+    };
+    let paper_ids: Vec<String> = response
+        .papers
+        .iter()
+        .filter_map(|paper| paper.id.clone())
+        .collect();
+    let status = if response
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("query dilewati"))
+    {
+        "partial"
+    } else {
+        "done"
+    };
+    let embed_model = response
+        .embed_model
+        .as_deref()
+        .or(Some(state.config.embed_model.as_str()));
+    if let Err(err) = sessions::complete_session(
+        &state.db,
+        session_id,
+        status,
+        &response.answer,
+        &sources_json,
+        &paper_ids,
+        filters_json.as_deref(),
+        Some(&state.config.llm_model),
+        embed_model,
+        snapshot.as_deref(),
+    )
+    .await
+    {
+        tracing::warn!(session_id, error = %err, "gagal menyimpan sesi pencarian");
+    }
+}
+
+async fn run_search_pipeline(
+    state: &AppState,
+    job_id: Option<&str>,
+    session_id: &str,
+    request: &SearchRequest,
+    events: Option<&mpsc::Sender<SearchEvent>>,
+) -> Result<SearchResponse, AppError> {
+    match run_search_inner(state, job_id, session_id, request, events).await {
+        Ok(response) => {
+            persist_search_session(state, session_id, request, &response).await;
+            emit(
+                events,
+                SearchEvent::Final {
+                    session_id: session_id.to_string(),
+                    response: response.clone(),
+                },
+            )
+            .await;
+            Ok(response)
+        }
+        Err(err) => {
+            if !session_id.is_empty()
+                && let Err(db_err) =
+                    sessions::fail_session(&state.db, session_id, &err.to_string()).await
+            {
+                tracing::warn!(session_id, error = %db_err, "gagal menandai sesi gagal");
+            }
+            emit(
+                events,
+                SearchEvent::Error {
+                    session_id: session_id.to_string(),
+                    message: err.to_string(),
+                },
+            )
+            .await;
+            Err(err)
+        }
+    }
+}
+
+/// Run the search pipeline for a job (legacy non-streaming endpoint), saving
+/// the session snapshot to SQLite. Errors are stored on the job instead of
+/// escaping the task.
 pub async fn run_search_job(state: AppState, job_id: String, request: SearchRequest) {
-    match run_search_inner(&state, &job_id, &request).await {
+    let filters_json = serde_json::to_string(&request.filters).ok();
+    let session_id = match sessions::create_session(
+        &state.db,
+        "search",
+        &request.question,
+        None,
+        filters_json.as_deref(),
+        Some(&state.config.llm_model),
+        Some(&state.config.embed_model),
+    )
+    .await
+    {
+        Ok(id) => id,
+        Err(err) => {
+            tracing::warn!(job_id, error = %err, "gagal membuat sesi pencarian");
+            String::new()
+        }
+    };
+    match run_search_pipeline(&state, Some(&job_id), &session_id, &request, None).await {
         Ok(response) => match serde_json::to_string(&response) {
             Ok(result_json) => {
-                let filters_json =
-                    serde_json::to_string(&request.filters).unwrap_or_else(|_| "{}".to_string());
-                let paper_ids: Vec<String> = response
-                    .papers
-                    .iter()
-                    .filter_map(|paper| paper.id.clone())
-                    .collect();
-                if let Err(err) = history::save_history(
-                    &state.db,
-                    history::NewHistory {
-                        kind: "search".to_string(),
-                        collection_id: None,
-                        question: response.question.clone(),
-                        answer: response.answer.clone(),
-                        sources: response.sources.clone(),
-                        filters_json: Some(filters_json),
-                        llm_model: Some(state.config.llm_model.clone()),
-                        embed_model: response
-                            .embed_model
-                            .clone()
-                            .or_else(|| Some(state.config.embed_model.clone())),
-                        paper_ids,
-                    },
-                )
-                .await
-                {
-                    tracing::warn!(job_id, error = %err, "gagal menyimpan riwayat pencarian");
-                }
                 if let Err(err) =
                     store::finish_job(&state.db, &job_id, "selesai", &result_json).await
                 {
@@ -524,6 +796,17 @@ pub async fn run_search_job(state: AppState, job_id: String, request: SearchRequ
             }
         }
     }
+}
+
+/// Run a streaming search until completion. The session is persisted even if
+/// the client disconnects and drops the event receiver.
+pub async fn run_search_stream_job(
+    state: AppState,
+    session_id: String,
+    request: SearchRequest,
+    events: mpsc::Sender<SearchEvent>,
+) {
+    let _ = run_search_pipeline(&state, None, &session_id, &request, Some(&events)).await;
 }
 
 #[cfg(test)]
@@ -920,6 +1203,196 @@ mod tests {
             .unwrap();
         sqlx::query("DELETE FROM papers WHERE id = ?")
             .bind(&paper_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn streaming_search_emits_progressive_events_and_persists_session() {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let server = MockServer::start().await;
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let id_a = format!("https://openalex.org/W{suffix}a");
+        let id_b = format!("https://openalex.org/W{suffix}b");
+        let works = json!({
+            "results": [
+                {
+                    "id": id_a,
+                    "doi": format!("https://doi.org/10.9999/{suffix}-a"),
+                    "title": "DEKAT",
+                    "publication_year": 2025,
+                    "authorships": [{"author": {"display_name": "Penulis A"}}],
+                    "abstract_inverted_index": {"Abstrak": [0]},
+                    "type": "article"
+                },
+                {
+                    "id": id_b,
+                    "doi": format!("https://doi.org/10.9999/{suffix}-b"),
+                    "title": "JAUH",
+                    "publication_year": 2024,
+                    "authorships": [{"author": {"display_name": "Penulis B"}}],
+                    "abstract_inverted_index": {"Abstrak": [0]},
+                    "type": "article"
+                }
+            ]
+        });
+        Mock::given(method("GET"))
+            .and(path("/works"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(works))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/crossref/works"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "status": "ok",
+                "message": {"total-results": 0, "items": []}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(LlmResponder)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/embeddings"))
+            .respond_with(RankEmbedResponder)
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_string_lossy().to_string();
+        let config = Config::from_lookup(|key| match key {
+            "LLM_BASE_URL" => Some(format!("{}/v1", server.uri())),
+            "LLM_API_KEY" => Some("test-key".to_string()),
+            "LLM_MODEL" => Some("test-model".to_string()),
+            "EMBED_BASE_URL" => Some(format!("{}/v1", server.uri())),
+            "EMBED_API_KEY" => Some("test-key".to_string()),
+            "EMBED_MODEL" => Some("test-model".to_string()),
+            "CONTACT_EMAIL" => Some("test@example.com".to_string()),
+            "OPENALEX_BASE_URL" => Some(server.uri()),
+            "CROSSREF_BASE_URL" => Some(format!("{}/crossref", server.uri())),
+            "SEMANTIC_SCHOLAR_BASE_URL" => Some(server.uri()),
+            "ARXIV_BASE_URL" => Some(server.uri()),
+            "PUBMED_BASE_URL" => Some(server.uri()),
+            "EUROPE_PMC_BASE_URL" => Some(server.uri()),
+            "DOAJ_BASE_URL" => Some(server.uri()),
+            "DATA_DIR" => Some(data_dir.clone()),
+            _ => None,
+        });
+        let state = AppState::from_config(config, pool.clone()).unwrap();
+        let question = "Apakah kafein meningkatkan memori kerja?";
+        let request = SearchRequest {
+            question: question.to_string(),
+            filters: Filters::default(),
+            answer_length: None,
+            rerun: false,
+        };
+        let session_id = sessions::create_session(
+            &pool,
+            "search",
+            question,
+            None,
+            Some("{}"),
+            Some("test-model"),
+            Some("test-model"),
+        )
+        .await
+        .unwrap();
+        let (sender, mut receiver) = mpsc::channel::<SearchEvent>(64);
+        let response = run_search_pipeline(
+            &state,
+            None,
+            &session_id,
+            &request,
+            Some(&sender),
+        )
+        .await
+        .unwrap();
+        drop(sender);
+        let mut events = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            events.push(event);
+        }
+        assert!(matches!(events.first(), Some(SearchEvent::Started { .. })));
+        assert!(matches!(events.last(), Some(SearchEvent::Final { .. })));
+        let scoring_index = events
+            .iter()
+            .position(|event| matches!(event, SearchEvent::Scoring { .. }))
+            .expect("scoring event");
+        let final_index = events
+            .iter()
+            .position(|event| matches!(event, SearchEvent::Final { .. }))
+            .expect("final event");
+        assert!(scoring_index < final_index);
+        assert!(
+            events[..scoring_index].iter().all(|event| matches!(
+                event,
+                SearchEvent::Started { .. }
+                    | SearchEvent::SourceDone { .. }
+                    | SearchEvent::SourceFailed { .. }
+            )),
+            "semua event sumber harus sebelum scoring"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, SearchEvent::SourceFailed { warning, .. } if warning.contains("query dilewati"))),
+            "sumber gagal harus mengirim source_failed"
+        );
+        let openalex_done = events.iter().find_map(|event| match event {
+            SearchEvent::SourceDone { source, papers, .. } if source == "openalex" => {
+                Some(papers.clone())
+            }
+            _ => None,
+        });
+        let openalex_papers = openalex_done.expect("source_done OpenAlex");
+        assert_eq!(openalex_papers.len(), 2);
+        assert!(openalex_papers.iter().all(|paper| paper.similarity.is_none()));
+        assert_eq!(
+            response
+                .papers
+                .iter()
+                .filter_map(|paper| paper.similarity)
+                .collect::<Vec<_>>()
+                .windows(2)
+                .all(|pair| pair[0] >= pair[1]),
+            true,
+            "urutan final harus menurun berdasarkan skor"
+        );
+        assert_eq!(response.papers[0].title, "DEKAT");
+        assert_eq!(response.papers[1].title, "JAUH");
+        let final_session = events
+            .iter()
+            .find_map(|event| match event {
+                SearchEvent::Final { session_id, .. } => Some(session_id.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(final_session, session_id);
+        let detail = sessions::get_session(&pool, &session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.status, "partial");
+        let snapshot = detail.results.unwrap();
+        assert_eq!(snapshot["results"].as_array().unwrap().len(), 2);
+        assert_eq!(snapshot["results"][0]["rank"], 1);
+        assert_eq!(snapshot["results"][0]["title"], "DEKAT");
+
+        for paper_id in [&id_a, &id_b] {
+            sqlx::query("DELETE FROM papers WHERE id = ?")
+                .bind(paper_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("DELETE FROM history WHERE id = ?")
+            .bind(&session_id)
             .execute(&pool)
             .await
             .unwrap();

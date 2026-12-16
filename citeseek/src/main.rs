@@ -26,6 +26,7 @@ mod pubmed;
 mod query_lang;
 mod search;
 mod semantic_scholar;
+mod sessions;
 mod source_http;
 mod static_files;
 mod store;
@@ -174,6 +175,7 @@ pub fn build_router(state: AppState) -> Router {
             get(api::get_workspace_settings).put(api::update_workspace_settings),
         )
         .route("/api/search", post(api::start_search))
+        .route("/api/search/stream", post(api::start_search_stream))
         .route("/api/jobs/{id}", get(api::get_job))
         .route(
             "/api/collections",
@@ -198,6 +200,13 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/chat", post(api::start_chat))
         .route("/api/history", get(api::list_history))
+        .route("/api/sessions", get(api::list_sessions))
+        .route(
+            "/api/sessions/{id}",
+            get(api::get_session)
+                .delete(api::delete_session)
+                .patch(api::rename_session),
+        )
         .route("/api/export/citations", get(api::export_citations))
         .route("/api/papers/{id}/pdf", get(api::get_paper_pdf))
         .route(

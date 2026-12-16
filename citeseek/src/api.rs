@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -14,7 +15,8 @@ use crate::errors::AppError;
 use crate::export::{self, ExportFormat};
 use crate::history;
 use crate::models::Paper;
-use crate::search::{SearchRequest, run_search_job};
+use crate::search::{SearchEvent, SearchRequest, run_search_job};
+use crate::sessions;
 use crate::store;
 use crate::workspace;
 
@@ -34,6 +36,57 @@ pub async fn start_search(
         run_search_job(worker_state, worker_job_id, request).await;
     });
     Ok(Json(json!({ "job_id": job_id })))
+}
+
+/// Progressive search over Server-Sent Events. The SSE stream is POSTed to
+/// because the question/filters are a JSON body. Events are emitted as
+/// `event: <name>` + `data: <json>`; the final event carries the session id.
+pub async fn start_search_stream(
+    State(state): State<AppState>,
+    Json(request): Json<SearchRequest>,
+) -> Result<Response, AppError> {
+    if request.question.trim().is_empty() {
+        return Err(AppError::BadRequest(
+            "pertanyaan tidak boleh kosong".to_string(),
+        ));
+    }
+    let filters_json = serde_json::to_string(&request.filters).ok();
+    let session_id = sessions::create_session(
+        &state.db,
+        "search",
+        &request.question,
+        None,
+        filters_json.as_deref(),
+        Some(&state.config.llm_model),
+        Some(&state.config.embed_model),
+    )
+    .await?;
+    let (sender, receiver) = tokio::sync::mpsc::channel::<SearchEvent>(64);
+    let worker_state = state.clone();
+    let worker_session_id = session_id.clone();
+    tokio::spawn(async move {
+        crate::search::run_search_stream_job(worker_state, worker_session_id, request, sender)
+            .await;
+    });
+    let stream = futures::stream::unfold(receiver, |mut receiver| async move {
+        receiver.recv().await.map(|event| {
+            let name = event.event_name();
+            let data = serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_string());
+            let payload = format!("event: {name}\ndata: {data}\n\n");
+            (
+                Ok::<_, std::io::Error>(axum::body::Bytes::from(payload)),
+                receiver,
+            )
+        })
+    });
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+    Ok((StatusCode::OK, headers, Body::from_stream(stream)).into_response())
 }
 
 pub async fn get_job(
@@ -406,6 +459,7 @@ pub async fn list_history(
     let items: Vec<Value> = entries
         .into_iter()
         .map(|entry| {
+            let title = sessions::display_title(&entry);
             let sources: Value = serde_json::from_str(&entry.sources_json)
                 .unwrap_or_else(|_| Value::Array(Vec::new()));
             let paper_ids: Value = serde_json::from_str(&entry.paper_ids_json)
@@ -419,6 +473,10 @@ pub async fn list_history(
                 "collection_id": entry.collection_id,
                 "kind": entry.kind,
                 "kind_label": history::kind_label(&entry.kind),
+                "title": title,
+                "session_title": entry.session_title,
+                "status": entry.status,
+                "has_results": entry.results_json.is_some(),
                 "question": entry.question,
                 "answer": entry.answer,
                 "sources": sources,
@@ -431,6 +489,81 @@ pub async fn list_history(
         })
         .collect();
     Ok(Json(json!({ "entries": items })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionListQuery {
+    pub kind: Option<String>,
+    pub collection_id: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+pub async fn list_sessions(
+    State(state): State<AppState>,
+    Query(params): Query<SessionListQuery>,
+) -> Result<Json<Value>, AppError> {
+    let kind = params
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty());
+    let collection_id = params
+        .collection_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let limit = params.limit.unwrap_or(100).clamp(1, 200);
+    let offset = params.offset.unwrap_or(0).max(0);
+    let sessions = sessions::list_sessions(&state.db, kind, collection_id, limit, offset).await?;
+    Ok(Json(json!({ "sessions": sessions })))
+}
+
+pub async fn get_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let session = sessions::get_session(&state.db, &id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("sesi {id} tidak ditemukan")))?;
+    Ok(Json(json!({ "session": session })))
+}
+
+pub async fn delete_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    if !sessions::delete_session(&state.db, &id).await? {
+        return Err(AppError::NotFound(format!("sesi {id} tidak ditemukan")));
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RenameSessionRequest {
+    pub title: String,
+}
+
+pub async fn rename_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<RenameSessionRequest>,
+) -> Result<Json<Value>, AppError> {
+    let title = request.title.trim();
+    if title.is_empty() {
+        return Err(AppError::BadRequest(
+            "judul sesi tidak boleh kosong".to_string(),
+        ));
+    }
+    if title.chars().count() > 200 {
+        return Err(AppError::BadRequest(
+            "judul sesi maksimal 200 karakter".to_string(),
+        ));
+    }
+    let session = sessions::rename_session(&state.db, &id, title)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("sesi {id} tidak ditemukan")))?;
+    Ok(Json(json!({ "session": session })))
 }
 
 #[derive(Debug, Deserialize)]
