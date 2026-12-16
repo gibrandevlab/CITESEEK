@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CiteSeek — Pencarian literatur ilmiah dengan sitasi</title>
+  <link rel="icon" type="image/png" href="citeseek/static/assets/logo.png">
+  <link rel="apple-touch-icon" href="citeseek/static/assets/logo.png">
   <meta name="description" content="CiteSeek mencari, membaca, dan menanyai literatur ilmiah dengan jawaban yang dapat ditelusuri hingga nomor halaman sumber.">
   <style>
     :root {
@@ -178,16 +180,21 @@
     }
 
     .app-icon {
-      width: 68px;
-      height: 68px;
+      width: 76px;
+      height: 76px;
       margin: 0 auto 1.75rem;
       border-radius: 18px;
       background: var(--surface);
       border: 1px solid var(--border);
       box-shadow: 0 10px 30px -8px rgba(0, 0, 0, 0.12);
-      display: grid;
-      place-items: center;
-      color: var(--text);
+      overflow: hidden;
+    }
+
+    .app-icon img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
     }
 
     .hero h1 {
@@ -226,6 +233,21 @@
       font-size: 0.8rem;
       color: var(--text-muted);
       opacity: 0.85;
+    }
+
+    .hero-banner {
+      margin: clamp(2.25rem, 5vh, 3.25rem) auto 0;
+      max-width: 760px;
+      border-radius: 20px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.35);
+    }
+
+    .hero-banner img {
+      display: block;
+      width: 100%;
+      height: auto;
     }
 
     /* Data Sources Strip (Inspired by Trusted By strip) */
@@ -455,11 +477,7 @@
   <section class="hero-wrapper" aria-labelledby="judul">
     <div class="container hero">
       <div class="app-icon" aria-hidden="true">
-        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
-          <circle cx="11.5" cy="10" r="2.5"/>
-          <path d="m13.5 12 2 2"/>
-        </svg>
+        <img src="citeseek/static/assets/logo.png" alt="Logo CiteSeek">
       </div>
 
       <h1 id="judul">Literatur ilmiah, tanpa kehilangan jejak.</h1>
@@ -476,6 +494,10 @@
         </a>
       </div>
       <p class="hero-meta">Gratis · Open Source (AGPL-3.0) · Windows, Linux &amp; macOS</p>
+
+      <div class="hero-banner">
+        <img src="citeseek/static/assets/banner.png" alt="CiteSeek — Citation-Backed Academic Literature Search &amp; RAG Engine">
+      </div>
 
       <div class="sources-strip">
         <p class="sources-label">Menggabungkan 7 basis data terbuka dalam satu kueri</p>
