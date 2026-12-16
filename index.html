@@ -9,40 +9,19 @@
   <meta name="description" content="CiteSeek mencari, membaca, dan menanyai literatur ilmiah dengan jawaban yang dapat ditelusuri hingga nomor halaman sumber.">
   <style>
     :root {
-      --bg-top: #f3f4fc;
-      --bg-mid: #f8f9fc;
-      --bg-bottom: #383942;
-      --surface: #ffffff;
-      --surface-subtle: #f4f4f6;
-      --text: #0a0a0c;
-      --text-muted: #52525b;
-      --text-faint: #71717a;
-      --border: #e4e4e7;
-      --btn-primary-bg: #0a0a0c;
-      --btn-primary-text: #ffffff;
-      --btn-primary-hover: #27272a;
-      --btn-sec-bg: rgba(0, 0, 0, 0.045);
-      --btn-sec-hover: rgba(0, 0, 0, 0.09);
-      --container: 960px;
-    }
-
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg-top: #0f111a;
-        --bg-mid: #09090b;
-        --bg-bottom: #000000;
-        --surface: #121215;
-        --surface-subtle: #18181b;
-        --text: #fafafa;
-        --text-muted: #a1a1aa;
-        --text-faint: #71717a;
-        --border: #27272a;
-        --btn-primary-bg: #fafafa;
-        --btn-primary-text: #09090b;
-        --btn-primary-hover: #e4e4e7;
-        --btn-sec-bg: rgba(255, 255, 255, 0.08);
-        --btn-sec-hover: rgba(255, 255, 255, 0.14);
-      }
+      --bg-page: #080b12;
+      --bg-elevated: #0e131f;
+      --surface-subtle: rgba(255, 255, 255, 0.04);
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+      --text-faint: #64748b;
+      --border: rgba(255, 255, 255, 0.09);
+      --btn-primary-bg: #ffffff;
+      --btn-primary-text: #080b12;
+      --btn-primary-hover: #e2e8f0;
+      --btn-sec-bg: rgba(255, 255, 255, 0.08);
+      --btn-sec-hover: rgba(255, 255, 255, 0.14);
+      --container: 980px;
     }
 
     *, *::before, *::after {
@@ -58,7 +37,7 @@
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-      background-color: var(--bg-mid);
+      background-color: var(--bg-page);
       color: var(--text);
       line-height: 1.6;
       font-size: 16px;
@@ -74,12 +53,14 @@
 
     /* Minimal Top Navigation */
     header {
-      position: sticky;
+      position: fixed;
       top: 0;
+      left: 0;
+      right: 0;
       z-index: 50;
-      background: color-mix(in srgb, var(--bg-top) 82%, transparent);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
+      background: linear-gradient(180deg, rgba(8, 11, 18, 0.85) 0%, rgba(8, 11, 18, 0) 100%);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
     }
 
     .nav-inner {
@@ -99,12 +80,21 @@
     }
 
     .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.6rem;
       margin: 0;
       font-weight: 700;
       font-size: 1.05rem;
       letter-spacing: -0.02em;
       color: var(--text);
       text-decoration: none;
+    }
+
+    .brand img {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
     }
 
     nav {
@@ -136,10 +126,10 @@
       align-items: center;
       justify-content: center;
       gap: 0.4rem;
-      padding: 0.5rem 1.05rem;
+      padding: 0.52rem 1.1rem;
       border-radius: 999px;
       font-size: 0.85rem;
-      font-weight: 500;
+      font-weight: 550;
       text-decoration: none;
       transition: background-color 0.15s ease, transform 0.12s ease;
     }
@@ -151,6 +141,7 @@
     .pill-ghost {
       background: var(--btn-sec-bg);
       color: var(--text);
+      border: 1px solid rgba(255, 255, 255, 0.08);
     }
 
     .pill-ghost:hover {
@@ -166,51 +157,76 @@
       background: var(--btn-primary-hover);
     }
 
-    /* Atmospheric Hero Section */
-    .hero-wrapper {
-      background: linear-gradient(
-        180deg,
-        var(--bg-top) 0%,
-        color-mix(in srgb, var(--bg-top) 75%, var(--bg-bottom)) 68%,
-        var(--bg-bottom) 100%
-      );
-      padding-top: clamp(3.5rem, 9vh, 6rem);
-      padding-bottom: clamp(4.5rem, 11vh, 7.5rem);
+    /* Full-Bleed Atmospheric Banner Hero */
+    .hero-section {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
       text-align: center;
-    }
-
-    .app-icon {
-      width: 76px;
-      height: 76px;
-      margin: 0 auto 1.75rem;
-      border-radius: 18px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      box-shadow: 0 10px 30px -8px rgba(0, 0, 0, 0.12);
+      padding-top: 4.5rem;
+      padding-bottom: clamp(4rem, 8vh, 6rem);
       overflow: hidden;
     }
 
-    .app-icon img {
-      display: block;
+    /* Visual Banner Showcase with Edge Vignette (No Text Collision) */
+    .hero-visual-stage {
+      position: relative;
       width: 100%;
-      height: 100%;
-      object-fit: cover;
+      max-width: 1120px;
+      margin-inline: auto;
+      aspect-ratio: 16 / 7.5;
+      min-height: 260px;
+      max-height: 460px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
     }
 
-    .hero h1 {
+    .hero-visual-stage::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image: url("citeseek/static/assets/banner.png");
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+      opacity: 0.96;
+    }
+
+    /* Seamless radial + bottom fade into page background */
+    .hero-visual-stage::after {
+      content: "";
+      position: absolute;
+      inset: -1px;
+      background:
+        radial-gradient(ellipse 68% 62% at 50% 48%, transparent 38%, var(--bg-page) 96%),
+        linear-gradient(180deg, var(--bg-page) 0%, transparent 18%, transparent 68%, var(--bg-page) 100%);
+      pointer-events: none;
+    }
+
+    /* Hero Copy Positioned Cleanly Below Banner Art */
+    .hero-content {
+      position: relative;
+      z-index: 2;
+      margin-top: clamp(-1.75rem, -3vw, -0.75rem);
+      max-width: 680px;
+      padding-inline: 1.25rem;
+    }
+
+    .hero-content h1 {
       margin: 0 auto 0.9rem;
-      font-size: clamp(2.5rem, 6vw, 4.25rem);
+      font-size: clamp(2.15rem, 4.8vw, 3.5rem);
       font-weight: 600;
       letter-spacing: -0.035em;
-      line-height: 1.08;
-      max-width: 16ch;
+      line-height: 1.1;
     }
 
     .hero-subtitle {
-      margin: 0 auto 2.25rem;
-      font-size: clamp(1rem, 1.5vw, 1.15rem);
+      margin: 0 auto 2rem;
+      font-size: clamp(0.98rem, 1.4vw, 1.12rem);
       color: var(--text-muted);
-      max-width: 48ch;
+      max-width: 50ch;
       line-height: 1.55;
       font-weight: 400;
     }
@@ -220,47 +236,35 @@
       flex-wrap: wrap;
       justify-content: center;
       gap: 0.75rem;
-      margin-bottom: 1.25rem;
+      margin-bottom: 1.2rem;
     }
 
     .hero-cta .pill-btn {
-      padding: 0.75rem 1.5rem;
+      padding: 0.75rem 1.55rem;
       font-size: 0.925rem;
     }
 
     .hero-meta {
       margin: 0;
       font-size: 0.8rem;
-      color: var(--text-muted);
-      opacity: 0.85;
+      color: var(--text-faint);
     }
 
-    .hero-banner {
-      margin: clamp(2.25rem, 5vh, 3.25rem) auto 0;
-      max-width: 760px;
-      border-radius: 20px;
-      overflow: hidden;
-      border: 1px solid var(--border);
-      box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.35);
-    }
-
-    .hero-banner img {
-      display: block;
-      width: 100%;
-      height: auto;
-    }
-
-    /* Data Sources Strip (Inspired by Trusted By strip) */
+    /* Data Sources Strip */
     .sources-strip {
-      margin-top: clamp(4rem, 9vh, 6rem);
+      margin-top: clamp(3.75rem, 8vh, 5.5rem);
+      padding-top: 2.5rem;
+      border-top: 1px solid var(--border);
+      width: 100%;
+      max-width: var(--container);
     }
 
     .sources-label {
-      margin: 0 0 1.35rem;
-      font-size: 0.82rem;
+      margin: 0 0 1.25rem;
+      font-size: 0.8rem;
       font-weight: 500;
-      color: var(--text);
-      opacity: 0.85;
+      letter-spacing: 0.02em;
+      color: var(--text-faint);
     }
 
     .sources-list {
@@ -268,42 +272,28 @@
       flex-wrap: wrap;
       justify-content: center;
       align-items: center;
-      gap: 1.25rem 2.75rem;
+      gap: 1.1rem 2.5rem;
       list-style: none;
       margin: 0;
       padding: 0;
     }
 
     .sources-list li {
-      font-weight: 700;
-      font-size: 1.05rem;
+      font-weight: 650;
+      font-size: 1rem;
       letter-spacing: -0.02em;
-      color: var(--text);
-      opacity: 0.88;
+      color: var(--text-muted);
+      transition: color 0.15s ease;
     }
 
-    /* Dark Transition Header */
-    .transition-heading {
-      margin-top: clamp(4.5rem, 10vh, 7rem);
-      margin-bottom: 0;
-      font-size: clamp(1.85rem, 4vw, 2.75rem);
-      font-weight: 600;
-      letter-spacing: -0.03em;
-      color: #ffffff;
+    .sources-list li:hover {
+      color: var(--text);
     }
 
     /* Clean Content Sections */
-    main {
-      background: var(--bg-mid);
-    }
-
     .section {
       padding-block: clamp(4rem, 8vh, 6rem);
-      border-bottom: 1px solid var(--border);
-    }
-
-    .section:last-of-type {
-      border-bottom: none;
+      border-top: 1px solid var(--border);
     }
 
     .section-header {
@@ -326,7 +316,7 @@
       font-size: 1rem;
     }
 
-    /* Minimal Grid without heavy borders */
+    /* Minimal Grid */
     .clean-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
@@ -388,6 +378,7 @@
       max-width: 68ch;
       margin-inline: auto;
       background: var(--surface-subtle);
+      border: 1px solid var(--border);
       border-radius: 20px;
       padding: clamp(1.5rem, 4vw, 2.25rem);
     }
@@ -448,6 +439,15 @@
         display: none;
       }
 
+      .hero-visual-stage {
+        aspect-ratio: 16 / 9;
+        min-height: 200px;
+      }
+
+      .hero-content {
+        margin-top: -0.5rem;
+      }
+
       .hero-cta {
         flex-direction: column;
         width: 100%;
@@ -460,7 +460,10 @@
   <header>
     <div class="nav-inner">
       <div class="nav-left">
-        <a class="brand" href="#">CiteSeek</a>
+        <a class="brand" href="#">
+          <img src="citeseek/static/assets/logo.png" alt="">
+          <span>CiteSeek</span>
+        </a>
         <nav aria-label="Navigasi utama">
           <a href="#kemampuan">Kemampuan</a>
           <a href="#mulai">Cara Mulai</a>
@@ -474,49 +477,45 @@
     </div>
   </header>
 
-  <section class="hero-wrapper" aria-labelledby="judul">
-    <div class="container hero">
-      <div class="app-icon" aria-hidden="true">
-        <img src="citeseek/static/assets/logo.png" alt="Logo CiteSeek">
-      </div>
-
-      <h1 id="judul">Literatur ilmiah, tanpa kehilangan jejak.</h1>
-      <p class="hero-subtitle">
-        Cari, baca, dan tanyai jutaan paper dalam satu aplikasi desktop. Setiap jawaban tertaut langsung ke nomor halaman sumber.
-      </p>
-
-      <div class="hero-cta">
-        <a class="pill-btn pill-solid" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.1.1/citeseek-v1.1.1-windows-x64.exe">
-          Download untuk Windows (v1.1.1)
-        </a>
-        <a class="pill-btn pill-ghost" href="https://github.com/gibrandevlab/CITESEEK">
-          Source Code
-        </a>
-      </div>
-      <p class="hero-meta">Gratis · Open Source (AGPL-3.0) · Windows, Linux &amp; macOS</p>
-
-      <div class="hero-banner">
-        <img src="citeseek/static/assets/banner.png" alt="CiteSeek — Citation-Backed Academic Literature Search &amp; RAG Engine">
-      </div>
-
-      <div class="sources-strip">
-        <p class="sources-label">Menggabungkan 7 basis data terbuka dalam satu kueri</p>
-        <ul class="sources-list">
-          <li>OpenAlex</li>
-          <li>Semantic Scholar</li>
-          <li>Crossref</li>
-          <li>arXiv</li>
-          <li>PubMed</li>
-          <li>Europe PMC</li>
-          <li>DOAJ</li>
-        </ul>
-      </div>
-
-      <h2 class="transition-heading">Mulai riset dengan bukti</h2>
-    </div>
-  </section>
-
   <main>
+    <section class="hero-section" aria-labelledby="judul">
+      <!-- Banner tampil penuh & melebur mulus ke background tanpa kotak border -->
+      <div class="hero-visual-stage" role="img" aria-label="CiteSeek — Citation-Backed Academic Literature Search &amp; RAG Engine"></div>
+
+      <!-- Copywriting & CTA ditempatkan bersih di bawah panggung visual banner -->
+      <div class="hero-content">
+        <h1 id="judul">Literatur ilmiah, tanpa kehilangan jejak.</h1>
+        <p class="hero-subtitle">
+          Cari, baca, dan tanyai jutaan paper dalam satu aplikasi desktop. Setiap jawaban tertaut langsung ke nomor halaman sumber.
+        </p>
+
+        <div class="hero-cta">
+          <a class="pill-btn pill-solid" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.1.1/citeseek-v1.1.1-windows-x64.exe">
+            Download untuk Windows (v1.1.1)
+          </a>
+          <a class="pill-btn pill-ghost" href="https://github.com/gibrandevlab/CITESEEK">
+            Source Code
+          </a>
+        </div>
+        <p class="hero-meta">Gratis · Open Source (AGPL-3.0) · Windows, Linux &amp; macOS</p>
+      </div>
+
+      <div class="container">
+        <div class="sources-strip">
+          <p class="sources-label">Menggabungkan 7 basis data terbuka dalam satu kueri</p>
+          <ul class="sources-list">
+            <li>OpenAlex</li>
+            <li>Semantic Scholar</li>
+            <li>Crossref</li>
+            <li>arXiv</li>
+            <li>PubMed</li>
+            <li>Europe PMC</li>
+            <li>DOAJ</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
     <section id="kemampuan" class="section" aria-labelledby="judul-kemampuan">
       <div class="container">
         <div class="section-header">
