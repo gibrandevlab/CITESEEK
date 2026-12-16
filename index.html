@@ -131,6 +131,9 @@
       font-size: 0.85rem;
       font-weight: 550;
       text-decoration: none;
+      cursor: pointer;
+      border: none;
+      font-family: inherit;
       transition: background-color 0.15s ease, transform 0.12s ease;
     }
 
@@ -169,7 +172,6 @@
       overflow: hidden;
     }
 
-    /* Visual Banner Showcase with Edge Vignette (No Text Collision) */
     .hero-visual-stage {
       position: relative;
       width: 100%;
@@ -194,7 +196,6 @@
       opacity: 0.96;
     }
 
-    /* Seamless radial + bottom fade into page background */
     .hero-visual-stage::after {
       content: "";
       position: absolute;
@@ -205,7 +206,6 @@
       pointer-events: none;
     }
 
-    /* Hero Copy Positioned Cleanly Below Banner Art */
     .hero-content {
       position: relative;
       z-index: 2;
@@ -434,6 +434,193 @@
       color: var(--text);
     }
 
+    /* Apple / Codex-Inspired Download Guidance Modal */
+    .dl-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1.25rem;
+      background: rgba(4, 6, 11, 0.72);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity 0.24s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.24s ease;
+    }
+
+    .dl-backdrop.is-open {
+      opacity: 1;
+      visibility: visible;
+    }
+
+    .dl-dialog {
+      position: relative;
+      width: 100%;
+      max-width: 460px;
+      border-radius: 24px;
+      padding: clamp(1.5rem, 4vw, 2rem);
+      background: linear-gradient(180deg, rgba(22, 28, 42, 0.92) 0%, rgba(12, 16, 26, 0.96) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow:
+        0 24px 64px -12px rgba(0, 0, 0, 0.75),
+        inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      transform: translateY(14px) scale(0.97);
+      transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+      text-align: left;
+    }
+
+    .dl-backdrop.is-open .dl-dialog {
+      transform: translateY(0) scale(1);
+    }
+
+    .dl-close {
+      position: absolute;
+      top: 1.1rem;
+      right: 1.1rem;
+      width: 30px;
+      height: 30px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-muted);
+      font-size: 1rem;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease;
+    }
+
+    .dl-close:hover {
+      background: rgba(255, 255, 255, 0.14);
+      color: var(--text);
+    }
+
+    .dl-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.3rem 0.75rem;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: var(--text-muted);
+      font-size: 0.75rem;
+      font-weight: 550;
+      letter-spacing: 0.01em;
+      margin-bottom: 1rem;
+    }
+
+    .dl-pulse {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #34d399;
+      box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.2);
+    }
+
+    .dl-dialog h2 {
+      margin: 0 0 0.45rem;
+      font-size: 1.35rem;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      line-height: 1.25;
+      color: var(--text);
+    }
+
+    .dl-lead {
+      margin: 0 0 1.35rem;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+      line-height: 1.55;
+    }
+
+    .dl-steps {
+      list-style: none;
+      margin: 0 0 1.5rem;
+      padding: 0;
+      display: grid;
+      gap: 0.75rem;
+    }
+
+    .dl-steps li {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.85rem;
+      padding: 0.85rem 1rem;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+    }
+
+    .dl-num {
+      flex-shrink: 0;
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.1);
+      color: var(--text);
+      font-size: 0.74rem;
+      font-weight: 650;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 0.1rem;
+    }
+
+    .dl-step-body strong {
+      display: block;
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text);
+      margin-bottom: 0.15rem;
+    }
+
+    .dl-step-body span {
+      display: block;
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      line-height: 1.48;
+    }
+
+    .kbd-pill {
+      display: inline-block;
+      padding: 0.08rem 0.45rem;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: var(--text);
+      font-size: 0.78rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .dl-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding-top: 1rem;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .dl-retry {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      text-decoration: none;
+      transition: color 0.15s ease;
+    }
+
+    .dl-retry:hover {
+      color: var(--text);
+      text-decoration: underline;
+    }
+
     @media (max-width: 640px) {
       nav {
         display: none;
@@ -472,17 +659,15 @@
       </div>
       <div class="nav-actions">
         <a class="pill-btn pill-ghost" href="https://github.com/gibrandevlab/CITESEEK">GitHub</a>
-        <a class="pill-btn pill-solid" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.1.1/citeseek-v1.1.1-windows-x64.exe">Unduh v1.1.1 ↗</a>
+        <a class="pill-btn pill-solid js-download-trigger" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.1.1/citeseek-v1.1.1-windows-x64.exe">Unduh v1.1.1 ↗</a>
       </div>
     </div>
   </header>
 
   <main>
     <section class="hero-section" aria-labelledby="judul">
-      <!-- Banner tampil penuh & melebur mulus ke background tanpa kotak border -->
       <div class="hero-visual-stage" role="img" aria-label="CiteSeek — Citation-Backed Academic Literature Search &amp; RAG Engine"></div>
 
-      <!-- Copywriting & CTA ditempatkan bersih di bawah panggung visual banner -->
       <div class="hero-content">
         <h1 id="judul">Literatur ilmiah, tanpa kehilangan jejak.</h1>
         <p class="hero-subtitle">
@@ -490,7 +675,7 @@
         </p>
 
         <div class="hero-cta">
-          <a class="pill-btn pill-solid" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.1.1/citeseek-v1.1.1-windows-x64.exe">
+          <a class="pill-btn pill-solid js-download-trigger" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.1.1/citeseek-v1.1.1-windows-x64.exe">
             Download untuk Windows (v1.1.1)
           </a>
           <a class="pill-btn pill-ghost" href="https://github.com/gibrandevlab/CITESEEK">
@@ -601,5 +786,83 @@
       </div>
     </div>
   </footer>
+
+  <!-- Modal Panduan Unduhan (Gaya Apple / Codex) -->
+  <div class="dl-backdrop" id="dl-modal" role="dialog" aria-modal="true" aria-labelledby="dl-title" aria-hidden="true">
+    <div class="dl-dialog">
+      <button type="button" class="dl-close" id="dl-close" aria-label="Tutup panduan">✕</button>
+      <div class="dl-badge">
+        <span class="dl-pulse" aria-hidden="true"></span>
+        <span>Mengunduh CiteSeek v1.1.1 · Windows x64</span>
+      </div>
+      <h2 id="dl-title">Unduhan sedang dimulai</h2>
+      <p class="dl-lead">
+        Karena CiteSeek adalah rilis <em>open-source</em> independen tanpa sertifikat komersial berbayar, browser atau Windows mungkin meminta konfirmasi keamanan sekali saja.
+      </p>
+
+      <ol class="dl-steps">
+        <li>
+          <span class="dl-num">1</span>
+          <div class="dl-step-body">
+            <strong>Konfirmasi di bilah unduhan browser</strong>
+            <span>Jika muncul pemberitahuan file tidak umum, klik ikon menu <span class="kbd-pill">⋯</span> atau <span class="kbd-pill">^</span> lalu pilih <span class="kbd-pill">Keep</span> / <span class="kbd-pill">Keep anyway</span>.</span>
+          </div>
+        </li>
+        <li>
+          <span class="dl-num">2</span>
+          <div class="dl-step-body">
+            <strong>Lewati Windows SmartScreen</strong>
+            <span>Saat membuka <span class="kbd-pill">citeseek-v1.1.1-windows-x64.exe</span>, klik <span class="kbd-pill">More info</span> lalu pilih <span class="kbd-pill">Run anyway</span>.</span>
+          </div>
+        </li>
+      </ol>
+
+      <div class="dl-footer">
+        <a class="dl-retry" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.1.1/citeseek-v1.1.1-windows-x64.exe">Unduhan belum mulai? Klik di sini</a>
+        <button type="button" class="pill-btn pill-solid" id="dl-done">Mengerti</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const modal = document.getElementById("dl-modal");
+      const closeBtn = document.getElementById("dl-close");
+      const doneBtn = document.getElementById("dl-done");
+      const triggers = document.querySelectorAll(".js-download-trigger");
+
+      function openModal() {
+        modal.classList.add("is-open");
+        modal.setAttribute("aria-hidden", "false");
+        doneBtn.focus();
+      }
+
+      function closeModal() {
+        modal.classList.remove("is-open");
+        modal.setAttribute("aria-hidden", "true");
+      }
+
+      triggers.forEach(function (link) {
+        link.addEventListener("click", function () {
+          openModal();
+        });
+      });
+
+      closeBtn.addEventListener("click", closeModal);
+      doneBtn.addEventListener("click", closeModal);
+
+      modal.addEventListener("click", function (event) {
+        if (event.target === modal) {
+          closeModal();
+        }
+      });
+
+      document.addEventListener("keydown", function (event) {
+        if (event.key === "Escape" && modal.classList.contains("is-open")) {
+          closeModal();
+        }
+      });
+    })();
+  </script>
 </body>
 </html>
