@@ -490,3 +490,48 @@ Assumptions:
   language fall back to the original question and show a warning.
 - `CITESEEK_WORKSPACE_ROOT` and test-only Config lookup override the default workspace;
   changing the workspace setting does not move existing PDFs (unsafe auto-move is avoided).
+
+## Session 3 result
+
+Done:
+- Phase 3 (`citeseek/src/ingestion.rs`, commit `phase 3: markdown page markers for
+  ingestion pipeline`): pipeline ekstraksi kini menghasilkan Markdown bersih dengan marker
+  eksplisit `<!-- page: N -->` lewat `clean_page_markdown`/`markdown_document`, lalu dipecah
+  kembali per halaman via `split_markdown_pages` dan `chunk_markdown` (chunk tidak lintas
+  halaman, page_number/chunk_index dipertahankan). `ingest_stored_pdf` memakai pipeline
+  Markdown tersebut. Model embedding tetap dari `embed_with_model` dan tercatat di
+  `embeddings.model`. Sesuai Decision #7 tidak membuat tabel `chunk_embeddings`; tetap
+  memakai `chunks` + `embeddings`. Test baru: marker halaman + round-trip + page pada chunk,
+  Markdown kosong tanpa chunk, PDF kosong/pindai gagal dengan pesan jelas sebelum embedding.
+- Phase 4 (`citeseek/src/chat.rs`, `citeseek/src/store.rs`, `citeseek/static/chat.html`,
+  commit `phase 4: full-text chunk ranking in collection chat`): retrieval chat hanya memakai
+  chunk penuh (`is_abstract = 0`) milik koleksi aktif via
+  `store::load_fulltext_chunks_for_collection` (JOIN `collection_papers` + filter
+  `e.model`) dan `count_fulltext_vectors_with_other_model`. Embed pertanyaan 1 panggilan
+  (`embed_one_with_model`), tetap ada guard model/dimensi + warning. `ChatResponse` mendapat
+  field `ranked: Vec<RankedChunk>` (rank, score, paper_id, title, page, chunk_index, snippet,
+  is_abstract); UI menampilkan kartu ranking "Rank #N", skor %, halaman, snippet, dan tombol
+  "Open in PDF (Page X)" yang memakai panel kutipan/PDF yang sudah ada. Test baru: urutan
+  top-K/rank & skor, scoping koleksi (chunk koleksi lain dan abstrak tidak ikut), filter
+  model.
+
+Verification (real output):
+- Phase 3: `cargo check` `Finished dev profile [unoptimized + debuginfo] target(s)`;
+  `cargo test` `test result: ok. 99 passed; 0 failed; 0 ignored`.
+- Phase 4: `cargo check` `Finished dev profile [unoptimized + debuginfo] target(s)`;
+  `cargo test` `test result: ok. 101 passed; 0 failed; 0 ignored`.
+
+Not done:
+- Phase 5 (embedded PDF.js viewer, route PDF koleksi, script jump/highlight) dan Phase 6
+  (final verification) belum dikerjakan.
+- Tombol "Open in PDF" Phase 4 masih memakai panel kutipan/route PDF lama; belum diarahkan
+  ke viewer PDF.js lokal Phase 5.
+
+Assumptions:
+- Sesuai Decision #7, `chunks` tidak punya kolom `collection_id` khusus; scoping koleksi
+  dilakukan lewat join `collection_papers` ke paper koleksi aktif, dan `markdown_text` = kolom
+  `chunks.text` hasil pipeline Markdown.
+- Marker `<!-- page: N -->` dipakai pada dokumen Markdown antara tahap ekstraksi dan chunking;
+  marker tidak disimpan di teks chunk agar tidak mengganggu embedding.
+- Ranking kartu memakai seluruh Top-12 hit cosine dari chunk penuh koleksi aktif; jawaban LLM
+  dan `sources` tetap berdasarkan chunk yang lolos validasi sitasi.
