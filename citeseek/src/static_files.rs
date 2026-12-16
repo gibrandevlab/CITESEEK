@@ -56,6 +56,11 @@ pub async fn serve_static(
     State(_state): State<AppState>,
     AxumPath(path): AxumPath<String>,
 ) -> Result<Response, AppError> {
+    if let Some((mime, body)) = embedded_asset(&path) {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+        return Ok((StatusCode::OK, headers, body).into_response());
+    }
     let root = static_root();
     let full = workspace::resolve_relative(&root, &path)?;
     if !full.is_file() {
@@ -68,6 +73,22 @@ pub async fn serve_static(
         HeaderValue::from_static(mime_for(&full)),
     );
     Ok((StatusCode::OK, headers, bytes).into_response())
+}
+
+/// Shell assets are embedded so they also work from a standalone release
+/// binary that has no `static/` directory next to it.
+fn embedded_asset(path: &str) -> Option<(&'static str, &'static str)> {
+    match path.trim_start_matches('/') {
+        "assets/citeseek-shell.css" => Some((
+            "text/css; charset=utf-8",
+            include_str!("../static/assets/citeseek-shell.css"),
+        )),
+        "assets/citeseek-shell.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_str!("../static/assets/citeseek-shell.js"),
+        )),
+        _ => None,
+    }
 }
 
 /// Serves the untouched official viewer.html with the CiteSeek companion
@@ -111,5 +132,12 @@ mod tests {
         assert!(workspace::resolve_relative(root, "pdfjs/../../secret.txt").is_err());
         assert!(workspace::resolve_relative(root, "/etc/passwd").is_err());
         assert!(workspace::resolve_relative(root, "C:\\Windows\\win.ini").is_err());
+    }
+
+    #[test]
+    fn shell_assets_are_embedded() {
+        assert!(embedded_asset("assets/citeseek-shell.css").is_some());
+        assert!(embedded_asset("/assets/citeseek-shell.js").is_some());
+        assert!(embedded_asset("assets/other.js").is_none());
     }
 }
