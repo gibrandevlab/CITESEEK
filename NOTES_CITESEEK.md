@@ -699,3 +699,84 @@ Assumptions:
   yang menolak temperature harus mematikan `send_temperature`.
 - Checkbox `send_temperature` disimpan eksplisit saat disimpan UI (true/false) karena
   PATCH `options` mengganti seluruh `options_json`.
+
+## Session 7 result
+
+### Inspeksi (sebelum perubahan)
+
+- Konkurensi & penjadwalan: `citeseek/src/search.rs` `MAX_CONCURRENT_SOURCE_CALLS = 4`;
+  `build_source_tasks` membuat satu task `(Source, query)` per (sumber, varian query) dari
+  `SEARCH_SOURCES` (7 sumber), lalu `stream::iter(tasks).map(...).buffer_unordered(4)`.
+  Sumber berjalan paralel satu sama lain; tidak ada batas per-sumber selain interval.
+- Retry/backoff: `citeseek/src/source_http.rs` `MAX_RETRIES = 3` (loop attempt 0..=3 =>
+  4 percobaan), `DEFAULT_RETRY_DELAY = 500ms`, delay `retry_delay * 2^attempt`, hanya untuk
+  HTTP 429/5xx, tanpa jitter, tanpa `Retry-After`, tanpa batas total tunggu, error transport
+  tidak di-retry. `openalex.rs` punya salinan logika retry sendiri (3 retry, 500ms, range sama).
+- Jumlah request per sumber per search: semua varian `expansion.english` (dari
+  `llm.expand_queries(&question, 4)`) dikirim ke tiap sumber Inggris; DOAJ menerima EN+ID.
+  Dedup sebelumnya hanya exact string.
+- Rate limiter per sumber sebelum sesi ini: `RateLimiter` di `source_http.rs` hanya mengatur
+  interval antar-start (`Mutex<Instant>`), tidak membatasi in-flight; arXiv 3 detik
+  (`arxiv.rs`), S2 1 detik (`semantic_scholar.rs`), OpenAlex 100ms, PubMed 334ms (100ms bila
+  `NCBI_API_KEY`), Europe PMC 200ms, DOAJ 500ms, Crossref via `with_min_interval`.
+- API key Semantic Scholar: `Config.semantic_scholar_api_key` dari env
+  `SEMANTIC_SCHOLAR_API_KEY` (`src/config.rs`), client dibuat di `main.rs::AppState::from_config`,
+  dikirim sebagai header `x-api-key` di `semantic_scholar.rs` bila tidak kosong. Tidak ada
+  mekanisme Settings/DB untuk key ini; `.env.example` sudah punya entri kosong.
+- User-Agent: `source_http.rs::USER_AGENT` sudah deskriptif
+  `"CiteSeek/1.0 (+https://github.com/gibrandevlab/CITESEEK; gibrandevlab)"` dan dipakai semua
+  klien sumber, LLM, embedding, serta `AppState.http` (timeout sumber 20s, `AppState.http`
+  120s); versinya hardcoded 1.0 padahal `Cargo.toml` 1.1.1.
+
+### Done
+
+- `source_http.rs`: `USER_AGENT` memakai `env!("CARGO_PKG_VERSION")` + URL repo yang sudah ada;
+  `RateLimiter::sequential(interval)` / `with_max_in_flight` (semaphore in-flight, permit
+  ditahan sampai body respons selesai lewat `SourceResponse`); `send_with_retry` menghormati
+  `Retry-After` detik pada 429, fallback exponential backoff + jitter, retry error transport,
+  batas total tunggu `MAX_RETRY_WAIT = 10s` per panggilan (saat cap tercapai -> error sumber,
+  sumber lain tetap jalan); error 429 mempertahankan teks `HTTP 429` untuk klasifikasi UI.
+- `arxiv.rs`: limiter sequential 3s. `semantic_scholar.rs`: limiter sequential 1s tanpa key,
+  500ms bila `SEMANTIC_SCHOLAR_API_KEY` diisi. Sumber lain tetap interval lama; OpenAlex
+  sekarang memakai jalur retry bersama `source_http` (interval 100ms tetap).
+- `.env.example`: komentar satu baris di atas `SEMANTIC_SCHOLAR_API_KEY` tentang pelonggaran
+  jeda bila key diisi.
+- `search.rs`: arXiv dan Semantic Scholar menerima maksimal 2 query (pertanyaan asli + satu
+  varian terbaik); dedup query setelah normalisasi (trim, rapikan spasi, lowercase) untuk
+  semua sumber; warning per-sumber diringkas satu baris
+  (`"Semantic Scholar: dibatasi (429), N query dilewati"` / `"arXiv: gagal dihubungi, N query
+  dilewati"`); detail per-query hanya ke `tracing::warn!`; kegagalan sebagian tetap tidak
+  menggagalkan seluruh search.
+- Test baru: `Retry-After` dihormati, cap waktu retry gagal cepat, limiter sequential
+  (spacing + in-flight <=1), UA berisi versi + URL repo, arXiv/S2 <=2 varian + dedup
+  ternormalisasi, error berulang satu sumber menjadi satu warning, dan test search mock yang
+  ada kini memverifikasi satu warning PubMed serta sumber gagal tidak menggagalkan job.
+
+Verification (real output):
+- `cargo check`: `Finished \`dev\` profile [unoptimized + debuginfo] target(s)`.
+- `cargo test`: `test result: ok. 127 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`.
+
+Commit:
+- `032d121 fix: per-source sequential rate limit, retry-after and UA`
+- `8ec39c2 fix: cap arxiv/S2 query variants and collapse source warnings`
+- `8d3125f fix: route OpenAlex retries through shared policy`
+
+### Not done
+
+- Tidak ada verifikasi jaringan nyata ke arXiv/Semantic Scholar (semua test wiremock); perilaku
+  429 aktual hanya terverifikasi lewat mock.
+- `Retry-After` dalam format HTTP-date tidak didukung (hanya angka detik); header diabaikan
+  untuk format itu dan fallback ke backoff.
+- Rate limiter tidak berlaku untuk request non-search (mis. lookup DOI Crossref, unduh PDF
+  memakai `AppState.http`).
+
+### Assumptions
+
+- "Batas total tunggu per source" diterapkan sebagai `MAX_RETRY_WAIT = 10s` per panggilan
+  request sumber (retry/backoff); karena arXiv/S2 maksimal 2 query dan sequential, total waktu
+  satu sumber tetap terbatas.
+- Semantic Scholar dengan API key memakai jeda 500ms (dari 1s) sebagai pelonggaran konservatif.
+- Cap 2 varian untuk arXiv/S2 = pertanyaan asli pengguna ditambah varian pertama yang tersedia
+  untuk bahasa sumber; fallback ke pertanyaan asli tidak berubah.
+- Normalisasi dedup query = trim + gabung whitespace + lowercase; teks query yang dikirim tidak
+  diubah.
