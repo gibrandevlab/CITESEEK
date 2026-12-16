@@ -12,7 +12,7 @@ use crate::llm::ChatMessage;
 use crate::models::{JobStatus, Paper};
 use crate::prompts::fill_followup_prompt;
 use crate::store;
-use crate::vector::{InMemoryVectorStore, VectorRecord, VectorStore};
+use crate::vector::{InMemoryVectorStore, VectorHit, VectorRecord, VectorStore};
 
 const MAX_RETRIEVED_CHUNKS: usize = 12;
 const MAX_HISTORY_TURNS: usize = 3;
@@ -44,12 +44,69 @@ pub struct ChatResponse {
     pub standalone_question: String,
     pub answer: String,
     pub sources: Vec<SourceGroup>,
+    /// Cosine-ranked full-text chunks retrieved for this question.
+    #[serde(default)]
+    pub ranked: Vec<RankedChunk>,
     pub warnings: Vec<String>,
     #[serde(default)]
     pub reused: bool,
     /// Model used for the query embedding; not part of the wire payload.
     #[serde(skip)]
     pub embed_model: Option<String>,
+}
+
+/// One retrieval result ranked by cosine similarity against the chat query.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RankedChunk {
+    pub rank: usize,
+    pub score: f64,
+    pub paper_id: String,
+    pub title: String,
+    pub page: Option<i32>,
+    pub chunk_index: i64,
+    pub snippet: String,
+    pub is_abstract: bool,
+}
+
+fn snippet_text(text: &str, max_chars: usize) -> String {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.chars().count() <= max_chars {
+        return normalized;
+    }
+    let mut snippet: String = normalized.chars().take(max_chars).collect();
+    snippet.push('…');
+    snippet
+}
+
+fn ranked_chunks(
+    hits: &[VectorHit],
+    stored_chunks: &[store::StoredChunk],
+    papers_by_id: &HashMap<String, Paper>,
+) -> Vec<RankedChunk> {
+    let stored_by_id: HashMap<i64, &store::StoredChunk> = stored_chunks
+        .iter()
+        .map(|stored| (stored.chunk.id, stored))
+        .collect();
+    let mut ranked = Vec::new();
+    for hit in hits {
+        let Some(stored) = stored_by_id.get(&hit.chunk_id) else {
+            continue;
+        };
+        let Some(paper) = papers_by_id.get(&stored.chunk.paper_id) else {
+            continue;
+        };
+        ranked.push(RankedChunk {
+            rank: ranked.len() + 1,
+            score: hit.score,
+            paper_id: stored.chunk.paper_id.clone(),
+            title: paper.title.clone(),
+            page: stored.chunk.page,
+            chunk_index: stored.chunk.chunk_index,
+            snippet: snippet_text(&stored.chunk.text, 480),
+            is_abstract: stored.chunk.is_abstract,
+        });
+    }
+    ranked
 }
 
 async fn progress(state: &AppState, job_id: &str, message: &str) {
@@ -153,6 +210,7 @@ async fn run_chat_inner(
             standalone_question: message,
             answer: entry.answer,
             sources,
+            ranked: Vec::new(),
             warnings: Vec::new(),
             reused: true,
             embed_model: None,
@@ -178,11 +236,15 @@ async fn run_chat_inner(
         ));
     }
     let mut warnings = Vec::new();
-    let stored_chunks =
-        store::load_chunks_with_vectors(&state.db, &paper_ids, &embed_model).await?;
-    let other_model = store::count_vectors_with_other_model(
+    let stored_chunks = store::load_fulltext_chunks_for_collection(
         &state.db,
-        &paper_ids,
+        &request.collection_id,
+        &embed_model,
+    )
+    .await?;
+    let other_model = store::count_fulltext_vectors_with_other_model(
+        &state.db,
+        &request.collection_id,
         &embed_model,
     )
     .await?;
@@ -219,6 +281,7 @@ async fn run_chat_inner(
     vector_store.add(records);
     let allowed: HashSet<String> = paper_ids.iter().cloned().collect();
     let hits = vector_store.search(&query_vector, Some(&allowed), MAX_RETRIEVED_CHUNKS);
+    let ranked = ranked_chunks(&hits, &stored_chunks, &papers_by_id);
     let chunk_by_id: HashMap<i64, &store::StoredChunk> = stored_chunks
         .iter()
         .map(|stored| (stored.chunk.id, stored))
@@ -256,6 +319,7 @@ async fn run_chat_inner(
         standalone_question: standalone,
         answer: result.answer,
         sources: result.sources,
+        ranked,
         warnings,
         reused: false,
         embed_model: Some(embed_model),
@@ -343,6 +407,7 @@ pub async fn run_chat_job(state: AppState, job_id: String, request: ChatRequest)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vector::encode_vector;
 
     #[test]
     fn history_keeps_only_last_three_non_empty_turns() {
@@ -372,5 +437,185 @@ mod tests {
         assert_eq!(turns.len(), 3);
         assert_eq!(turns[0].question, "q2");
         assert_eq!(turns[2].question, "q4");
+    }
+
+    #[test]
+    fn ranked_chunks_keep_cosine_order_and_numbered_ranks() {
+        let paper = Paper {
+            id: Some("p".to_string()),
+            title: "Dokumen".to_string(),
+            ..Paper::default()
+        };
+        let stored = vec![
+            store::StoredChunk {
+                chunk: crate::models::Chunk {
+                    id: 2,
+                    paper_id: "p".to_string(),
+                    page: Some(4),
+                    chunk_index: 1,
+                    text: "kedua".to_string(),
+                    is_abstract: false,
+                },
+                vector: vec![0.0, 1.0],
+            },
+            store::StoredChunk {
+                chunk: crate::models::Chunk {
+                    id: 1,
+                    paper_id: "p".to_string(),
+                    page: Some(2),
+                    chunk_index: 0,
+                    text: "pertama".to_string(),
+                    is_abstract: false,
+                },
+                vector: vec![1.0, 0.0],
+            },
+        ];
+        let papers: HashMap<String, Paper> =
+            [("p".to_string(), paper)].into_iter().collect();
+        let hits = vec![
+            VectorHit {
+                chunk_id: 1,
+                paper_id: "p".to_string(),
+                score: 0.99,
+            },
+            VectorHit {
+                chunk_id: 2,
+                paper_id: "p".to_string(),
+                score: 0.5,
+            },
+        ];
+        let ranked = ranked_chunks(&hits, &stored, &papers);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].rank, 1);
+        assert_eq!(ranked[0].page, Some(2));
+        assert!(ranked[0].score > ranked[1].score);
+        assert_eq!(ranked[1].rank, 2);
+        assert_eq!(ranked[1].page, Some(4));
+    }
+
+    #[tokio::test]
+    async fn retrieval_ranks_top_k_and_scopes_to_active_collection() {
+        let Some(pool) = crate::db::test_pool().await.ok() else {
+            return;
+        };
+        sqlx::query("INSERT INTO collections (id, name) VALUES ('ca', 'A'), ('cb', 'B')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (id, title) in [
+            ("pa", "Paper A"),
+            ("pb", "Paper B"),
+            ("pc", "Paper C"),
+        ] {
+            sqlx::query(
+                "INSERT INTO papers (id, title, authors, source) VALUES (?, ?, '[]', 'openalex')",
+            )
+            .bind(id)
+            .bind(title)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        for (collection, paper) in [("ca", "pa"), ("ca", "pb"), ("cb", "pc")] {
+            sqlx::query(
+                "INSERT INTO collection_papers (collection_id, paper_id) VALUES (?, ?)",
+            )
+            .bind(collection)
+            .bind(paper)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let insert_chunk = |paper_id: &'static str,
+                            chunk_index: i64,
+                            text: &'static str,
+                            is_abstract: bool,
+                            vector: Vec<f32>,
+                            model: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let result = sqlx::query(
+                    "INSERT INTO chunks (paper_id, page, chunk_index, text, is_abstract) \
+                     VALUES (?, ?, ?, ?, ?)",
+                )
+                .bind(paper_id)
+                .bind(Some(1i32))
+                .bind(chunk_index)
+                .bind(text)
+                .bind(is_abstract)
+                .execute(&pool)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO embeddings (file_hash, model, chunk_id, vector) \
+                     VALUES (?, ?, ?, ?)",
+                )
+                .bind(format!("{paper_id}-{chunk_index}"))
+                .bind(model)
+                .bind(result.last_insert_rowid())
+                .bind(encode_vector(&vector))
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        insert_chunk("pa", 0, "teks A", false, vec![1.0, 0.0], "m").await;
+        insert_chunk("pa", 1, "abstrak A", true, vec![1.0, 0.0], "m").await;
+        insert_chunk("pb", 0, "teks B", false, vec![0.8, 0.6], "m").await;
+        insert_chunk("pc", 0, "teks C", false, vec![1.0, 0.0], "m").await;
+        insert_chunk("pb", 1, "teks B model lama", false, vec![1.0, 0.0], "old").await;
+
+        let stored = store::load_fulltext_chunks_for_collection(&pool, "ca", "m")
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 2);
+        assert!(stored.iter().all(|item| !item.chunk.is_abstract));
+        assert!(stored.iter().all(|item| item.chunk.paper_id != "pc"));
+        let other = store::count_fulltext_vectors_with_other_model(&pool, "ca", "m")
+            .await
+            .unwrap();
+        assert_eq!(other, 1);
+
+        let mut vector_store = InMemoryVectorStore::default();
+        vector_store.add(
+            stored
+                .iter()
+                .map(|item| VectorRecord {
+                    chunk_id: item.chunk.id,
+                    paper_id: item.chunk.paper_id.clone(),
+                    vector: item.vector.clone(),
+                })
+                .collect(),
+        );
+        let hits = vector_store.search(&[1.0, 0.0], None, MAX_RETRIEVED_CHUNKS);
+        let papers: HashMap<String, Paper> = [
+            (
+                "pa".to_string(),
+                Paper {
+                    id: Some("pa".to_string()),
+                    title: "Paper A".to_string(),
+                    ..Paper::default()
+                },
+            ),
+            (
+                "pb".to_string(),
+                Paper {
+                    id: Some("pb".to_string()),
+                    title: "Paper B".to_string(),
+                    ..Paper::default()
+                },
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let ranked = ranked_chunks(&hits, &stored, &papers);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].paper_id, "pa");
+        assert_eq!(ranked[0].rank, 1);
+        assert_eq!(ranked[1].paper_id, "pb");
+        assert_eq!(ranked[1].rank, 2);
+        assert!(ranked[0].score >= ranked[1].score);
+        assert!(ranked.iter().all(|item| item.paper_id != "pc"));
+        pool.close().await;
     }
 }

@@ -490,6 +490,10 @@ section { margin-top: 1.5rem; }
       <h2>Percakapan</h2>
       <div id="conversation" class="chat-turns"></div>
     </section>
+    <section id="ranking-section" hidden>
+      <h2>Kartu ranking chunk</h2>
+      <div id="ranking"></div>
+    </section>
     <section id="sources-section" hidden>
       <h2>Sumber sitasi</h2>
       <div id="sources"></div>
@@ -560,6 +564,8 @@ section { margin-top: 1.5rem; }
     const chatChips = document.getElementById("chat-chips");
     const conversationSection = document.getElementById("conversation-section");
     const conversationEl = document.getElementById("conversation");
+    const rankingSection = document.getElementById("ranking-section");
+    const rankingEl = document.getElementById("ranking");
     const sourcesSection = document.getElementById("sources-section");
     const sourcesEl = document.getElementById("sources");
     const quotePanel = document.getElementById("quote-panel");
@@ -678,6 +684,49 @@ section { margin-top: 1.5rem; }
       }
     }
 
+    function renderRankedChunks(ranked) {
+      clear(rankingEl);
+      rankingSection.hidden = false;
+      if (!ranked || ranked.length === 0) {
+        rankingEl.appendChild(el("p", "Tidak ada chunk penuh yang retrieved.", "muted"));
+        return;
+      }
+      for (const item of ranked) {
+        const card = el("div", null, "card");
+        const score = typeof item.score === "number"
+          ? Math.max(0, Math.min(100, Math.round(item.score * 100))) + "%"
+          : "-";
+        card.appendChild(
+          el("strong", "Rank #" + item.rank + " · skor " + score + " · " + (item.title || "(tanpa judul)"))
+        );
+        card.appendChild(
+          el(
+            "div",
+            item.page ? "Halaman " + item.page : "Halaman tidak tersedia",
+            "muted"
+          )
+        );
+        const snippet = el("p", item.snippet || "");
+        card.appendChild(snippet);
+        if (item.page) {
+          const button = el("button", "Open in PDF (Page " + item.page + ")");
+          button.type = "button";
+          button.addEventListener("click", () =>
+            openQuote(
+              { id: item.paper_id, title: item.title },
+              {
+                page: item.page,
+                is_abstract: item.is_abstract,
+                text: item.snippet || "",
+              }
+            )
+          );
+          card.appendChild(button);
+        }
+        rankingEl.appendChild(card);
+      }
+    }
+
     async function openQuote(paper, citation) {
       quotePanel.hidden = false;
       const token = ++quoteToken;
@@ -765,7 +814,9 @@ section { margin-top: 1.5rem; }
       turns.length = 0;
       clear(conversationEl);
       clear(sourcesEl);
+      clear(rankingEl);
       conversationSection.hidden = true;
+      rankingSection.hidden = true;
       sourcesSection.hidden = true;
       chatChips.hidden = false;
       errorEl.textContent = "";
@@ -810,6 +861,7 @@ section { margin-top: 1.5rem; }
         const answer = result.answer || "";
         appendTurn(question, answer, result.warnings);
         turns.push({ question, answer });
+        renderRankedChunks(result.ranked);
         renderSourceGroups(result.sources);
         messageEl.value = "";
         progressEl.textContent = "Tekan Ctrl+Enter untuk kirim";

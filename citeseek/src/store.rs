@@ -248,25 +248,60 @@ pub async fn load_chunks_with_vectors(
     Ok(stored)
 }
 
-/// Number of stored vectors for these papers produced by any model other than
-/// `model`. Used to warn that a re-embed is required.
-pub async fn count_vectors_with_other_model(
+/// Load only full-text chunks (`is_abstract = 0`) that belong to papers in the
+/// active collection, with vectors produced by `model`.
+pub async fn load_fulltext_chunks_for_collection(
     pool: &SqlitePool,
-    paper_ids: &[String],
+    collection_id: &str,
+    model: &str,
+) -> Result<Vec<StoredChunk>, AppError> {
+    let rows = sqlx::query(
+        "SELECT c.id, c.paper_id, c.page, c.chunk_index, c.text, c.is_abstract, e.vector \
+         FROM chunks c \
+         JOIN embeddings e ON e.chunk_id = c.id \
+         JOIN collection_papers cp ON cp.paper_id = c.paper_id \
+         WHERE cp.collection_id = ? AND e.model = ? AND c.is_abstract = 0 \
+         ORDER BY c.paper_id, c.chunk_index, c.id",
+    )
+    .bind(collection_id)
+    .bind(model)
+    .fetch_all(pool)
+    .await?;
+    let mut stored = Vec::with_capacity(rows.len());
+    for row in rows {
+        let raw: Vec<u8> = row.try_get("vector")?;
+        stored.push(StoredChunk {
+            chunk: Chunk {
+                id: row.try_get("id")?,
+                paper_id: row.try_get("paper_id")?,
+                page: row.try_get("page")?,
+                chunk_index: row.try_get("chunk_index")?,
+                text: row.try_get("text")?,
+                is_abstract: row.try_get::<bool, _>("is_abstract")?,
+            },
+            vector: decode_vector(&raw),
+        });
+    }
+    Ok(stored)
+}
+
+/// Number of full-text vectors in a collection produced by any model other
+/// than `model`.
+pub async fn count_fulltext_vectors_with_other_model(
+    pool: &SqlitePool,
+    collection_id: &str,
     model: &str,
 ) -> Result<i64, AppError> {
-    let mut count = 0i64;
-    for paper_id in paper_ids {
-        let found: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM chunks c JOIN embeddings e ON e.chunk_id = c.id \
-             WHERE c.paper_id = ? AND e.model <> ?",
-        )
-        .bind(paper_id)
-        .bind(model)
-        .fetch_one(pool)
-        .await?;
-        count += found;
-    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chunks c \
+         JOIN embeddings e ON e.chunk_id = c.id \
+         JOIN collection_papers cp ON cp.paper_id = c.paper_id \
+         WHERE cp.collection_id = ? AND e.model <> ? AND c.is_abstract = 0",
+    )
+    .bind(collection_id)
+    .bind(model)
+    .fetch_one(pool)
+    .await?;
     Ok(count)
 }
 
