@@ -652,7 +652,8 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
         { name: "chat_top_k", label: "Top-K chat", type: "number", help: "Jumlah chunk teratas yang diambil untuk chat." },
         { name: "context_token_budget", label: "Anggaran token konteks", type: "number", help: "Perkiraan batas token konteks chunk untuk chat (4 karakter = 1 token)." },
         { name: "max_output_tokens", label: "Token output maksimum", type: "number", help: "Batas token jawaban; kosong = tidak dikirim ke provider." },
-        { name: "temperature", label: "Temperature", type: "number", step: "0.1", help: "Kreativitas jawaban (0-2); kosong = tidak dikirim ke provider." },
+        { name: "temperature", label: "Temperature", type: "number", step: "0.1", placeholder: "0", help: "Kreativitas jawaban (0-2); kosong = 0." },
+        { name: "send_temperature", label: "Kirim parameter temperature", type: "checkbox", help: "Matikan jika model menolak parameter ini." },
         { name: "timeout_secs", label: "Timeout (detik)", type: "number", help: "Batas waktu tiap permintaan LLM." }
       ]
     };
@@ -679,11 +680,18 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
         const input = document.createElement("input");
         input.type = field.type;
         if (field.step) input.step = field.step;
-        const defaultValue = defaults[field.name];
-        input.placeholder = defaultValue === null || defaultValue === undefined ? "default provider" : String(defaultValue);
-        if (overridden.has(field.name)) {
-          const value = effective[field.name];
-          input.value = value === null || value === undefined ? "" : String(value);
+        if (field.type === "checkbox") {
+          input.checked = overridden.has(field.name)
+            ? effective[field.name] !== false
+            : defaults[field.name] !== false;
+        } else {
+          const defaultValue = defaults[field.name];
+          input.placeholder = field.placeholder
+            || (defaultValue === null || defaultValue === undefined ? "default provider" : String(defaultValue));
+          if (overridden.has(field.name)) {
+            const value = effective[field.name];
+            input.value = value === null || value === undefined ? "" : String(value);
+          }
         }
         const help = document.createElement("small");
         help.className = "muted";
@@ -708,6 +716,10 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
       actions.append(button("Simpan pengaturan", async () => {
         const payload = {};
         for (const [name, { input, field }] of Object.entries(inputs)) {
+          if (field.type === "checkbox") {
+            payload[name] = input.checked;
+            continue;
+          }
           const rawValue = input.value.trim();
           if (rawValue === "") continue;
           if (field.type === "number") {

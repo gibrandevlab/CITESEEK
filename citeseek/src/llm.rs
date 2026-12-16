@@ -86,7 +86,8 @@ fn clean_query_list(value: Option<&Value>, limit: usize) -> Vec<String> {
 struct ChatRequest<'a> {
     model: &'a str,
     messages: &'a [ChatMessage],
-    /// Only sent when the user configured `temperature` on the provider.
+    /// Sent by default as 0 (or the configured override); omitted when the
+    /// provider sets `send_temperature: false`.
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f64>,
     /// Only sent when the user configured `max_output_tokens` on the provider.
@@ -195,7 +196,11 @@ impl LlmClient {
             let request = ChatRequest {
                 model: &candidate.model_name,
                 messages,
-                temperature: options.temperature,
+                temperature: options.send_temperature.then(|| {
+                    options
+                        .temperature
+                        .unwrap_or(provider_options::DEFAULT_TEMPERATURE)
+                }),
                 max_tokens: options.max_output_tokens,
             };
             let url = format!(
@@ -558,8 +563,8 @@ mod tests {
         assert_eq!(requests.len(), 1);
         let body: Value = serde_json::from_slice(&requests[0].body).expect("request JSON");
         assert_eq!(body["model"], "test-model");
-        // temperature/max_tokens are omitted unless the provider overrides them
-        assert!(body.get("temperature").is_none());
+        // temperature default 0 is sent; max_tokens stays omitted unless overridden
+        assert_eq!(body["temperature"], 0.0);
         assert!(body.get("max_tokens").is_none());
         let prompt = body["messages"][0]["content"].as_str().expect("prompt");
         assert!(prompt.contains("Question: Does caffeine help?"));
@@ -775,6 +780,38 @@ mod tests {
         let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
         assert_eq!(body["temperature"], 0.3);
         assert_eq!(body["max_tokens"], 64);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn chat_omits_temperature_when_send_temperature_is_false() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(completion("ok")))
+            .mount(&server)
+            .await;
+        let pool = crate::db::test_pool().await.unwrap();
+        sqlx::query(
+            "INSERT INTO ai_providers \
+             (role, provider_name, base_url, model_name, is_enabled, options_json) \
+             VALUES ('llm', 'L', ?, 'm', 1, ?)",
+        )
+        .bind(server.uri())
+        .bind(r#"{"send_temperature":false}"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let client = LlmClient::with_api_keys(server.uri(), vec![], "fallback")
+            .unwrap()
+            .with_db_pool(pool.clone());
+        client
+            .chat(&[ChatMessage::user("hi")])
+            .await
+            .expect("call succeeds");
+        let requests = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert!(body.get("temperature").is_none());
         pool.close().await;
     }
 }

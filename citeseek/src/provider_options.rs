@@ -34,6 +34,7 @@ pub const MIN_MAX_OUTPUT_TOKENS: u32 = 1;
 pub const MAX_MAX_OUTPUT_TOKENS: u32 = 32_768;
 pub const MIN_TEMPERATURE: f64 = 0.0;
 pub const MAX_TEMPERATURE: f64 = 2.0;
+pub const DEFAULT_TEMPERATURE: f64 = 0.0;
 
 /// Raw overrides as stored in `ai_providers.options_json` / accepted by the API.
 /// Every field is optional: `None` means "use the default".
@@ -60,6 +61,8 @@ pub struct RawOptions {
     pub max_output_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub send_temperature: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,8 +80,10 @@ pub struct LlmOptions {
     pub context_token_budget: usize,
     /// `None` = not set by the user; the request field is omitted.
     pub max_output_tokens: Option<u32>,
-    /// `None` = not set by the user; the request field is omitted.
+    /// `None` = not set by the user; `DEFAULT_TEMPERATURE` (0) is sent.
     pub temperature: Option<f64>,
+    /// When false, the `temperature` request field is omitted entirely.
+    pub send_temperature: bool,
     pub timeout_secs: u64,
 }
 
@@ -92,6 +97,7 @@ pub fn validate(role: &str, raw: &RawOptions) -> Result<(), AppError> {
                 || raw.context_token_budget.is_some()
                 || raw.max_output_tokens.is_some()
                 || raw.temperature.is_some()
+                || raw.send_temperature.is_some()
             {
                 return Err(AppError::BadRequest(
                     "opsi LLM tidak berlaku untuk provider embedding".to_string(),
@@ -215,6 +221,7 @@ pub fn llm_defaults() -> LlmOptions {
         context_token_budget: DEFAULT_CONTEXT_TOKEN_BUDGET,
         max_output_tokens: None,
         temperature: None,
+        send_temperature: true,
         timeout_secs: DEFAULT_LLM_TIMEOUT_SECS,
     }
 }
@@ -263,6 +270,7 @@ pub fn merge_llm(raw: &RawOptions) -> LlmOptions {
             .temperature
             .filter(|value| value.is_finite())
             .map(|value| value.clamp(MIN_TEMPERATURE, MAX_TEMPERATURE)),
+        send_temperature: raw.send_temperature.unwrap_or(true),
         timeout_secs: raw
             .timeout_secs
             .unwrap_or(DEFAULT_LLM_TIMEOUT_SECS)
@@ -322,6 +330,9 @@ pub fn overridden_llm(raw: &RawOptions) -> Vec<&'static str> {
     if raw.temperature.is_some() {
         names.push("temperature");
     }
+    if raw.send_temperature.is_some() {
+        names.push("send_temperature");
+    }
     if raw.timeout_secs.is_some() {
         names.push("timeout_secs");
     }
@@ -355,6 +366,7 @@ mod tests {
         assert_eq!(llm.timeout_secs, 180);
         assert_eq!(llm.max_output_tokens, None);
         assert_eq!(llm.temperature, None);
+        assert!(llm.send_temperature);
         assert_eq!(merge_llm(&RawOptions::default()), llm);
         assert_eq!(merge_embedding(&RawOptions::default()), embed);
     }
@@ -394,6 +406,7 @@ mod tests {
         assert_eq!(llm.chat_top_k, 5);
         assert_eq!(llm.context_token_budget, DEFAULT_CONTEXT_TOKEN_BUDGET);
         assert_eq!(llm.temperature, Some(0.2));
+        assert!(llm.send_temperature);
         assert_eq!(llm.max_output_tokens, Some(512));
         assert_eq!(llm.timeout_secs, 180);
         assert_eq!(
@@ -447,6 +460,8 @@ mod tests {
         assert!(validate("embedding", &RawOptions { batch_size: Some(8), timeout_secs: Some(30), ..Default::default() }).is_ok());
         assert!(validate("llm", &RawOptions { chat_top_k: Some(4), temperature: Some(0.0), ..Default::default() }).is_ok());
         assert!(validate("llm", &RawOptions { max_output_tokens: Some(128), ..Default::default() }).is_ok());
+        assert!(validate("llm", &RawOptions { send_temperature: Some(false), ..Default::default() }).is_ok());
+        assert!(validate("embedding", &RawOptions { send_temperature: Some(false), ..Default::default() }).is_err());
     }
 
     #[test]
@@ -455,6 +470,15 @@ mod tests {
         let raw = RawOptions { chat_top_k: Some(8), ..Default::default() };
         let stored = to_stored_json(&raw).expect("stored");
         assert_eq!(llm_options_from_json(Some(&stored)).chat_top_k, 8);
+    }
+
+    #[test]
+    fn send_temperature_false_is_an_override() {
+        let raw: RawOptions = serde_json::from_str(r#"{"send_temperature":false}"#).unwrap();
+        assert!(!merge_llm(&raw).send_temperature);
+        assert_eq!(overridden_llm(&raw), vec!["send_temperature"]);
+        let stored = to_stored_json(&raw).expect("stored");
+        assert!(!llm_options_from_json(Some(&stored)).send_temperature);
     }
 
     #[test]

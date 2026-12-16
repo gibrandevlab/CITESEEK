@@ -611,4 +611,22 @@ mod tests {
         assert_eq!(payload["defaults"]["timeout_secs"], 120);
         assert_eq!(payload["overridden"], json!([]));
     }
+
+    #[tokio::test]
+    async fn embedding_dimension_keys_are_per_provider() {
+        let pool = crate::db::test_pool().await.unwrap();
+        record_embedding_dimension(&pool, 1, 1024).await.unwrap();
+        record_embedding_dimension(&pool, 2, 1536).await.unwrap();
+        for (provider_id, expected) in [(1, "1024"), (2, "1536")] {
+            let stored: Option<String> = sqlx::query_scalar(
+                "SELECT value FROM app_settings WHERE key = ?",
+            )
+            .bind(format!("embedding_dimension:{provider_id}"))
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            assert_eq!(stored.as_deref(), Some(expected));
+        }
+        pool.close().await;
+    }
 }
