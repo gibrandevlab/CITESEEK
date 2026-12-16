@@ -440,3 +440,53 @@ This app is BYOK: the user chooses LLM/embedding provider, key and model via `ai
 6. Backward compatibility: existing installs keep PDFs at `data/pdfs/<hash>.pdf`. `pdf_rel_path = NULL` means "use the legacy path". Never auto-move or delete old files; all existing routes keep working.
 7. Do NOT create a new `chunk_embeddings` table. Reuse `chunks` + `embeddings`. Phase 4 filters `is_abstract = 0`; Phase 2 abstract embeddings keep using `is_abstract = 1` rows. Add only the columns/migrations that are truly missing (e.g. page marker handling, `pdf_rel_path`, language).
 8. Search currently runs sources sequentially; make source calls concurrent with a sensible cap.
+
+## Session 2 result
+
+Done:
+- Decision #1 first: `EmbeddingOutput`/`embed_with_model`, `embed_one_with_model`, and
+  `resolve_model` in `citeseek/src/embeddings.rs`; ingestion, chat, compare, and collections
+  now record/use the model actually returned by the embedding request instead of
+  `EmbeddingClient::model()` blindly. Commit: `fix: record actual embedding model used`.
+- Phase 1: migration `0002_workspace_settings.sql` (`papers.pdf_rel_path`,
+  `papers.language`, `app_settings`); new `citeseek/src/workspace.rs` (default
+  `Documents/CiteSeek` via env/`USERPROFILE`/`HOME`, sanitization, filename
+  `<Year>_<FirstAuthor>_<ShortTitle>.pdf`, relative-path resolver rejecting absolute paths and
+  `..`); settings API `GET/PUT /api/settings/workspace`; Settings UI field; ingestion stores new
+  PDFs under `<workspace_root>/collections/<sanitized-name>/` and records relative
+  `pdf_rel_path`. Existing `data/pdfs/<hash>.pdf` files remain supported when
+  `pdf_rel_path = NULL`; no old files are moved/deleted. `citeseek.db` stays in `DATA_DIR`.
+  Unit tests for sanitization and relative-path handling added. Commit:
+  `phase 1: schema and local workspace`.
+- Phase 2: `expand_queries` is one LLM call returning `QueryExpansion` with `queries`, `en`,
+  and `id` variants; `query_lang::detect_language` heuristic; per-source variant selection
+  (English sources get EN, DOAJ gets both EN+ID) with fallback to the original query and a
+  visible warning; source calls are concurrent via `buffer_unordered` capped at 4; per-result
+  `language` heuristic and `similarity` score exposed; language filter All/EN/ID; UI badges for
+  similarity % and language; "Upload Local PDF" control after saving metadata-only results;
+  Settings hint that EN+ID search needs a multilingual embedding model; model+dimension guard
+  in search re-rank and chat retrieval with the warning
+  "documents were embedded with another model, re-embed needed"; no `chunk_embeddings` table
+  created. Tests added for language detection, variant selection/fallback, re-rank cosine/
+  similarity, and dimension-mismatch skipping. Commit:
+  `phase 2: bilingual search and embedding rerank`.
+
+Verification (real output):
+- `cargo check`: `Finished dev profile [unoptimized + debuginfo] target(s)`.
+- `cargo test`: `test result: ok. 96 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`.
+
+Not done:
+- Phase 3 (Markdown page markers/chunk_embeddings reuse work), Phase 4 (collection chat
+  `is_abstract = 0` filtering and ranking cards), Phase 5 (embedded PDF.js viewer), and
+  Phase 6 final verification are not started.
+- "Model options" was intentionally not implemented per Decision #3.
+
+Assumptions:
+- Source language mapping follows notes Assumption 6: OpenAlex, Crossref, Semantic Scholar,
+  arXiv, PubMed, Europe PMC are English-oriented; DOAJ receives both EN and ID variants.
+- Result language and query language come from a lightweight stopword heuristic; no new
+  dependency or source API language filter was added.
+- If the LLM returns only legacy query arrays (no `en`/`id`), sources that need a missing
+  language fall back to the original question and show a warning.
+- `CITESEEK_WORKSPACE_ROOT` and test-only Config lookup override the default workspace;
+  changing the workspace setting does not move existing PDFs (unsafe auto-move is avoided).
