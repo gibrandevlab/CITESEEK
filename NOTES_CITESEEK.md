@@ -1,0 +1,442 @@
+# NOTES_CITESEEK — Setup, Inspection, Plan
+
+Tanggal: 2026-12-16
+Branch: `feat/collections-rag` (dibuat dari `master`, working tree bersih)
+Repo root (git): `C:\docker\www\citaseek` — crate Rust ada di subfolder `citeseek/`
+(Catatan: `NOTES_CITESEEK.md` ini diletakkan di repo root git; crate root = `citeseek/`.)
+
+## Setup / build
+
+- Docker: **NOT FOUND: Dockerfile / docker-compose** di repo. Build/run memakai Cargo lokal.
+- CI release (`.github/workflows/release.yml`): `cargo build --release --target ...` (matrix OS).
+- Crate: `citeseek/Cargo.toml` (edition 2024, name `citeseek`, v1.1.1).
+  - Dependencies yang ada: anyhow, axum 0.8 (multipart), dotenvy, open, futures, quick-xml,
+    reqwest 0.13, lopdf 0.38, serde, serde_json, sha2, sqlx 0.9 (sqlite), thiserror, tokio,
+    tracing, tracing-subscriber, uuid. Dev: tempfile, wiremock. Build: image, winres.
+  - **Tidak ada** `tower-http`, `dirs`/`directories`, atau crate deteksi bahasa.
+- Perintah (dijalankan dari `C:\docker\www\citaseek\citeseek`):
+  - `cargo check`
+  - `cargo test`
+  - `cargo run`
+- Baseline `cargo test` sudah dijalankan: **86 passed; 0 failed; 0 ignored**.
+  (README.md menyebut test berjalan dengan mocks; bukan MySQL lagi — kode sekarang SQLite.)
+
+## Repo findings
+
+### File relevan
+
+- `citeseek/src/main.rs` — `AppState`, `build_router`, semua route, startup; DB dibuka di
+  `data_dir/citeseek.db` (`std::path::Path::new(&config.data_dir).join("citeseek.db")`).
+- `citeseek/src/db.rs` — `init_db`, `init_db_with_options`, `test_pool`; migrasi
+  `sqlx::migrate!("./migrations")`.
+- `citeseek/migrations/0001_initial.sql` — satu-satunya migrasi.
+- `citeseek/src/embeddings.rs` — **Multi-Key Embedding Pool** = `EmbeddingClient`.
+- `citeseek/src/llm.rs` — `LlmClient` (`chat`, `expand_queries`, `rerank_papers`).
+- `citeseek/src/search.rs` — pipeline pencarian (`run_search_inner`, `rank_by_embedding`,
+  `search_source`, `SEARCH_SOURCES`).
+- `citeseek/src/papers.rs` — `dedupe_papers`, `normalize_doi`, `normalized_title`,
+  `apply_filters` (dedup DOI lalu normalized title sudah ada).
+- `citeseek/src/ingestion.rs` — download/simpan PDF, `PdfConverter`, `chunk_pages`,
+  `ingest_pdf_url`, `ingest_pdf_bytes`, `ingest_abstract`, `ensure_not_scanned`.
+- `citeseek/src/collections.rs` — CRUD koleksi, `save_paper_to_collection`,
+  `upload_pdf_to_collection`.
+- `citeseek/src/chat.rs` — chat koleksi (`run_chat_inner`), retrieval chunk via
+  `store::load_chunks_with_vectors` lalu LLM `answer::answer_question`.
+- `citeseek/src/store.rs` — query papers/chunks/embeddings/jobs.
+- `citeseek/src/ai.rs` — provider LLM/embedding di DB (`ai_providers`, `ai_api_keys`),
+  `claim_credentials`, `active_credentials`, route `/api/ai/...`.
+- `citeseek/src/vector.rs` — `cosine_similarity`, `encode_vector`/`decode_vector`,
+  `InMemoryVectorStore`.
+- `citeseek/src/prompts.rs` — prompt query-expansion, answer, follow-up, dll.
+- `citeseek/src/answer.rs` — `SourceGroup { paper, citations }`, `SourceCitation`.
+- `citeseek/src/e2e_tests.rs` — test end-to-end mocked.
+- 7 adaptor sumber: `openalex.rs`, `crossref.rs`, `semantic_scholar.rs`, `arxiv.rs`,
+  `pubmed.rs`, `europe_pmc.rs`, `doaj.rs`.
+- `citeseek/scripts/pdf_to_md.py` (fallback Python; ekstraksi utama saat ini `lopdf` native).
+- `citeseek/static/` — `index.html`, `chat.html`, `collections.html`, `riwayat.html`,
+  `settings.html`, `tokens.css`, `assets/`, `pdfjs/`.
+
+### Skema SQLite saat ini (dari `migrations/0001_initial.sql`)
+
+- `papers(id TEXT PK, title, authors, journal, year, doi, abstract, pdf_url, url, source,
+  cited_by_count, is_preprint, abstract_only, file_hash, created_at, updated_at)`
+- `collections(id TEXT PK, name UNIQUE, created_at, updated_at)`
+- `collection_papers(collection_id, paper_id, added_at, PK(collection_id,paper_id))`
+- `chunks(id INTEGER PK AUTOINCREMENT, paper_id, page, chunk_index, text, is_abstract,
+  created_at, UNIQUE(paper_id, chunk_index))`
+- `embeddings(file_hash, model, chunk_id, vector BLOB, created_at,
+  PK(file_hash, model, chunk_id))`
+- `jobs(id, kind, status, message, error, result_json, created_at, updated_at)`
+- `history(id, collection_id, kind, question, answer, sources_json, filters_json, llm_model,
+  embed_model, paper_ids_json, created_at)`
+- `ai_providers(id, role CHECK('llm','embedding'), provider_name, base_url, model_name,
+  is_enabled, created_at)`
+- `ai_api_keys(id, provider_id, key_label, api_key, is_active, last_used_at)`
+- Trigger updated_at untuk papers/collections/jobs.
+
+**Tidak ada** tabel `chunk_embeddings`, `documents`, tabel setting/workspace, kolom path PDF
+relatif, kolom bahasa pada papers.
+
+### Embedding pool: nama/path dan cara dipanggil
+
+- Nama: `EmbeddingClient` di `citeseek/src/embeddings.rs`.
+- Konstruksi: `EmbeddingClient::from_config(&config)?.with_db_pool(db.clone())` di
+  `main.rs::AppState::from_config`; disimpan di `AppState.embed`.
+- Metode: `embed(&[String]) -> Vec<Vec<f32>>` (batch 32, max concurrency 3, timeout 120s),
+  `embed_one(&str)`, `model()`. Endpoint OpenAI-compatible POST `{base}/embeddings`.
+- Pool key: `config.embed_api_keys()` (`OPENROUTER_API_KEYS` diprioritaskan, else
+  `EMBED_API_KEY`) — fallback; bila DB punya provider role `embedding` aktif,
+  `request_candidates` memakai `ai::claim_credentials(pool, "embedding")` dan memakai
+  `candidate.model_name`/`candidate.base_url` dari DB.
+- Dipakai di: `search.rs::rank_by_embedding`, `chat.rs::run_chat_inner`,
+  `ingestion.rs::vectors_for_chunks` / ingest functions.
+- Catatan model: `EmbeddingClient::model()` mengembalikan model dari `EMBED_MODEL`
+  (default `bge-m3`), sedangkan request aktual bisa memakai `model_name` provider DB.
+  Saat ini nama model yang direkam ke `embeddings.model` diambil dari `embed.model()`,
+  jadi bisa tidak cocok dengan model provider DB. **NOT FOUND: validasi/konsistensi model
+  antara DB provider dan `EmbeddingClient::model()`**.
+
+### Model embedding sekarang
+
+- Default `EMBED_MODEL=bge-m3` (`config.rs`, `.env.example`). Bisa dikonfigurasi lewat env
+  dan lewat provider embedding di `/api/ai/providers` (tabel `ai_providers`).
+- bge-m3 adalah model multilingual (EN/ID) — ini pengetahuan umum, **bukan** dicek oleh kode
+  repo. Repo tidak punya penanda multibahasa/dimensi vektor. **NOT FOUND: konstanta dimensi
+  vektor atau pengecekan multibahasa di repo**.
+- Opsi model (belum ada di repo; dimensi harus diverifikasi ke dokumentasi provider):
+  1. `bge-m3` (default sekarang) — multibahasa, dimensi 1024; gratis via Ollama; vektor
+     tersimpan ±4 KB/vektor. Konsekuensi: cocok lintas bahasa, kualitas lokal bergantung Ollama.
+  2. `multilingual-e5-large` — multibahasa, dimensi 1024; biasanya butuh prefix
+     `query:`/`passage:`. Konsekuensi: perlu perubahan cara embed + semua vektor lama tidak
+     bisa dibandingkan (model berbeda).
+  3. `text-embedding-3-small` (OpenAI) — dimensi 1536, API berbayar. Konsekuensi: biaya/kuota,
+     dimensi berubah, vektor lama tidak kompatibel; pilih hanya jika provider mendukung.
+- Aturan: vektor beda model tidak boleh dibandingkan; tabel `embeddings` sudah menyimpan
+  `model`.
+
+### Bagaimana `static/` dilayani
+
+- Halaman HTML di-embed ke binary dengan `include_str!` di `main.rs` (`/`, `/chat`,
+  `/koleksi`, `/riwayat`, `/pengaturan-ai`); logo via `include_bytes!` di `/logo.png`.
+- `static/assets/` lain dan `tokens.css` **tidak** punya route; `static/pdfjs/` juga tidak
+  dilayani. **NOT FOUND: route `/static/...` / static file server**; tidak ada `tower-http`,
+  tidak ada handling MIME `.mjs`.
+- `chat.html` memuat PDF.js dari CDN `pdfjs-dist@3.11.174` (bukan `static/pdfjs`).
+- `static/pdfjs/build/` dan `static/pdfjs/web/` sudah ada (commit `chore: add pdf.js dist`),
+  belum dipakai kode.
+
+### 7 sumber: bahasa dominan dan opsi bahasa API
+
+Kode semua adaptor hanya mengirim string query; **tidak ada parameter bahasa/filter bahasa**
+di adaptor mana pun. Fungsi `search(&self, query, ...)`:
+
+| Sumber | Endpoint / parameter query | Opsi bahasa di kode |
+|---|---|---|
+| OpenAlex | GET `/works`: `search`, `filter` (konstanta OPENALEX_FILTER), `per-page`, `select` (+`api_key`) | tidak ada |
+| Crossref | GET `/works`: `query`, `filter=type:journal-article`, `rows`, `select`, `mailto` | tidak ada |
+| Semantic Scholar | GET `/graph/v1/paper/search`: `query`, `limit`, `fields` (+header `x-api-key`) | tidak ada |
+| arXiv | GET `/api/query`: `search_query=all:{query}`, `start`, `max_results`, `sortBy=relevance` | tidak ada |
+| PubMed | esearch `/entrez/eutils/esearch.fcgi`: `db=pubmed`, `term`, `retmode=json`, `retmax` lalu efetch XML | tidak ada |
+| Europe PMC | GET `/europepmc/webservices/rest/search`: `query`, `format=json`, `pageSize`, `resultType=core` | tidak ada |
+| DOAJ | GET `/api/search/articles/{query}` di path + `pageSize` | tidak ada |
+
+- Bahasa dominan: tidak ada deklarasi di repo. Asumsi (berdasarkan sifat layanan, bukan
+  kode): OpenAlex, Crossref, Semantic Scholar, arXiv, PubMed, Europe PMC didominasi metadata/
+  abstrak Inggris; DOAJ mengindeks jurnal OA multibahasa (termasuk Indonesia) tetapi API
+  tidak punya filter bahasa. **NOT FOUND: deklarasi bahasa sumber di repo.**
+
+### Apakah ada klien LLM/chat untuk terjemahan?
+
+- Klien LLM/chat **ada**: `LlmClient` (`src/llm.rs`) `chat(&[ChatMessage])`, dengan pool key
+  (DB provider role `llm` atau env). Dipakai untuk `expand_queries`, `rerank_papers`,
+  rewrite follow-up (`chat.rs::rewrite_followup`), jawaban (`answer.rs`), ringkasan chunk.
+- Fungsi/prompt khusus terjemahan query **NOT FOUND**. Saat ini pencarian memakai
+  `llm.expand_queries(&question, 4)` untuk memperluas query, selalu memanggil LLM (tidak ada
+  fallback bila LLM gagal/timeout).
+
+## Exists vs. missing per phase
+
+### Phase 1 — Schema & Local Workspace
+
+- Ada: tabel `collections` + `collection_papers`; PDF disimpan di `DATA_DIR/pdfs/<sha256>.pdf`
+  (bukan folder koleksi); `papers.file_hash`; validasi nama koleksi non-kosong/max 255
+  (`collections.rs::clean_name`), tetapi **bukan** sanitasi filesystem.
+- Tidak ada: tabel `chunk_embeddings`; kolom path PDF relatif; workspace root + layout
+  `collections/<nama>/<Year>_<FirstAuthor>_<ShortTitle>.pdf`; setting workspace di
+  Settings UI/DB; sanitasi filename + anti path traversal; test sanitasi/relative path.
+- **NOT FOUND: tabel/kolom documents** — yang ada `papers`; **NOT FOUND: tabel settings**.
+
+### Phase 2 — Search bilingual & abstract re-rank
+
+- Ada: 7 sumber dipanggil paralel? **Tidak** — `run_search_inner` loop berurutan per query
+  dan per sumber; query expansion LLM; dedup DOI/title; filter tahun/preprint/pdf; rerank
+  embedding Title+Abstract (`rank_by_embedding`) dengan query asli; simpan ke koleksi dari
+  kartu hasil (modal di `index.html`); unduh PDF OA di `save_paper_to_collection`; fallback
+  metadata+abstrak bila PDF gagal; upload PDF lokal tersedia di halaman koleksi (bukan di
+  modal hasil pencarian).
+- Tidak ada: deteksi bahasa query; variasi EN+ID; pemilihan query per sumber; fallback
+  terjemahan + indikator UI; field `language` per hasil; filter bahasa All/EN/ID; skor
+  similarity yang diekspos (rerank membuang skor, `Paper` tidak punya field skor); badge
+  similarity % dan badge bahasa; test cosine/re-rank tambahan (cosine ada di `vector.rs`),
+  dedup masih 2 test lama; test per-source query selection/fallback terjemahan.
+- Model: default bge-m3 multilingual, tetapi nama model aktual bisa dari provider DB
+  (lihat catatan di atas).
+
+### Phase 3 — Ingestion PDF -> Markdown -> Chunk -> Embed
+
+- Ada: validasi PDF (`%PDF`, max 50 MB), download streaming, simpan hash; ekstraksi per
+  halaman (prioritas `lopdf` native, fallback `scripts/pdf_to_md.py`); tolak PDF scan kosong
+  dengan pesan jelas; `chunk_pages` (word-based 600 kata, overlap 75, per halaman, tidak
+  lintas halaman); embed batch via pool; simpan ke `chunks` + `embeddings` dengan
+  `file_hash` dan `model`; trigger ingest saat download/upload ke koleksi; test chunker &
+  scanned PDF.
+- Tidak ada: format Markdown bersih dengan marker `<!-- page: N -->` (ekstraksi sekarang
+  teks per halaman, bukan Markdown terstruktur); tabel `chunk_embeddings` (doc_id,
+  collection_id, page_number, chunk_index, markdown_text, embedding BLOB, embedding_model);
+  penyimpanan per folder koleksi; test "empty text" tambahan (scanned test ada, tapi tidak
+  ada test ingestion yang memverifikasi status gagal pada alur koleksi? — test `ensure_not_scanned`
+  ada).
+- **NOT FOUND: penanda `<!-- page: N -->` di repo.**
+
+### Phase 4 — Collection Chat pure semantic retrieval
+
+- Ada: embed query chat (1 call `embed_one`) lalu retrieval cosine Top-12 chunk dari paper
+  dalam koleksi (`load_chunks_with_vectors` + `InMemoryVectorStore`), scoping lewat
+  `paper_ids` koleksi; jawaban LLM dengan sitasi halaman (`answer_question`); chat merespons
+  `sources` (paper + citations: key, page, is_abstract, chunk_index, text, label); UI chat
+  menampilkan kutipan dan merender halaman PDF via CDN.
+- Tidak ada: retrieval murni chunk penuh saja — saat ini `chunks` termasuk `is_abstract=1`
+  (abstract chunk ikut dicari); tabel `chunk_embeddings`; kartu ranking dengan skor
+  (SourceCitation tidak punya score; ranking UI tidak ada), tombol "Open in PDF (Page X)";
+  test top-K ordering & collection scoping (hanya ada test history); endpoint khusus ranking.
+- **NOT FOUND: field skor di `SourceCitation`/`SourceGroup`.**
+
+### Phase 5 — Embedded PDF.js viewer + page jump & highlight
+
+- Ada: dist pdf.js di `citeseek/static/pdfjs/build/` dan `web/`; route PDF lama
+  `/api/papers/{id}/pdf` (validasi hash 64 hex, file di `data/pdfs/<hash>.pdf`); UI chat
+  merender satu halaman via PDF.js CDN.
+- Tidak ada: penyajian file statis `/static/...` (termasuk `.mjs` MIME `text/javascript`);
+  route `/api/collections/{collection_id}/documents/{doc_id}/pdf` dengan validasi workspace
+  root; viewer URL `/static/pdfjs/web/viewer.html?file=...&page=...&highlight=...`; script
+  jump + highlight `<mark class="citeseek-highlight">`; test validasi path traversal.
+- Catatan: `citeseek/static/pdfjs/web/compressed.tracemonkey-pldi-09.pdf` ada di dist (jangan
+  diubah).
+
+### Phase 6 — Final verification
+
+- Belum ada (dikerjakan setelah semua fase).
+
+## NOT FOUND / assumptions
+
+- NOT FOUND: Dockerfile / docker-compose; build memakai Cargo lokal.
+- NOT FOUND: route/static file server untuk `static/`; MIME `.mjs`; `tower-http`.
+- NOT FOUND: tabel `chunk_embeddings`, tabel `documents`, tabel/kolom setting workspace.
+- NOT FOUND: kolom path PDF relatif, sanitasi nama koleksi/file untuk filesystem, pengecekan
+  path traversal.
+- NOT FOUND: fungsi/prompt terjemahan LLM; deteksi bahasa; field bahasa pada hasil; filter
+  bahasa; skor similarity yang diekspos ke UI.
+- NOT FOUND: parameter bahasa di 7 adaptor sumber; deklarasi bahasa dominan masing-masing.
+- NOT FOUND: route `/api/collections/{collection_id}/documents/{doc_id}/pdf`, viewer lokal,
+  script highlight.
+- NOT FOUND: konstanta dimensi embedding di repo; validasi konsistensi model embedding DB
+  vs env.
+- NOT FOUND: tombol "Upload Local PDF" di modal simpan hasil pencarian (upload ada di
+  halaman koleksi).
+- Asumsi 1: "document" = baris `papers`; keanggotaan koleksi = `collection_papers`; tidak
+  membuat tabel `documents` baru kecuali diperlukan.
+- Asumsi 2: default bge-m3 dianggap multilingual; opsi model & dimensi harus diverifikasi
+  ke dokumentasi provider sebelum dipakai.
+- Asumsi 3: repo root = `C:\docker\www\citaseek` (git root); crate di `citeseek/`; semua
+  perintah cargo dijalankan dari `citeseek/`.
+- Asumsi 4: retrieval chat saat ini ikut mencari chunk abstrak; Phase 4 akan membatasi ke
+  chunk penuh via `chunk_embeddings`.
+- Asumsi 5: lokasi workspace default `Documents/CiteSeek/` diresolusi dari OS; rencana
+  memakai env/`dirs` (belum ada crate). Ada masalah bootstrap: DB saat ini dibuka dari
+  `DATA_DIR/citeseek.db` sebelum setting workspace bisa dibaca; perlu keputusan desain
+  (setting disimpan di SQLite `app_settings` dan DB tetap di `DATA_DIR` sementara folder
+  koleksi mengikuti workspace; atau pindahkan DB hanya setelah user mengganti setting dan
+  restart). **Ini masih belum jelas.**
+- Asumsi 6: source EN-dominan: OpenAlex, Crossref, Semantic Scholar, arXiv, PubMed, Europe
+  PMC; DOAJ dianggap multibahasa (kirim kedua varian). Belum ada verifikasi kode.
+- Asumsi 7: tidak ada OCR (README menyatakan PDF hasil scan tidak terbaca).
+
+## Plan per phase (berdasarkan kode yang dibaca)
+
+### Phase 1 — Schema & Local Workspace
+
+File:
+- Baru: `citeseek/migrations/0002_collections_workspace.sql` — `ALTER TABLE papers ADD COLUMN
+  pdf_rel_path TEXT` (atau kolom serupa; simpan path relatif terhadap workspace), `CREATE
+  TABLE chunk_embeddings (id INTEGER PK AUTOINCREMENT, doc_id TEXT NOT NULL, collection_id
+  TEXT NOT NULL, page_number INTEGER, chunk_index INTEGER NOT NULL, markdown_text TEXT NOT
+  NULL, embedding BLOB NOT NULL, embedding_model TEXT NOT NULL, created_at TEXT)` + indeks
+  `(collection_id, embedding_model)`, `(doc_id)`; tabel setting bila dipilih
+  (`app_settings(key TEXT PK, value TEXT)`).
+- Baru: `citeseek/src/workspace.rs` — `Workspace` (root path), `default_workspace_root()`,
+  `sanitize_name(raw: &str) -> String`, `document_filename(year, first_author, title)`,
+  `resolve_relative(root, rel) -> Result<PathBuf, AppError>` yang menolak `..`, absolute
+  path, dan hasil di luar root, `collection_dir(collection_name)`, `ensure_workspace()`.
+- Ubah: `config.rs` (default workspace? setting di SQLite/`app_settings`; fungsi baca/tulis
+  setting), `main.rs` (route `GET/PUT /api/settings/workspace` atau endpoint setting),
+  `api.rs` (handler), `collections.rs` (simpan/ambil path relatif, sanitasi saat buat
+  koleksi), `ingestion.rs` (simpan PDF ke workspace/collections/<koleksi>/... bukan
+  `data/pdfs`; catat `file_hash` dan path relatif), `store.rs` (baca/tulis `pdf_rel_path`),
+  `static/settings.html` (field workspace), `static/collections.html`/`index.html` (pesan
+  path).
+- Test: sanitasi nama koleksi/file (karakter ilegal, `..`, absolute, kosong), `resolve_relative`
+  menolak traversal, round-trip path relatif. Jangan edit migrasi lama. Setelah selesai:
+  `cargo check`, `cargo test`, commit `phase 1: <summary>`.
+
+### Phase 2 — Search bilingual & 2A-2F
+
+- 2A: dokumentasikan di notes (sudah di atas) model default bge-m3 multibahasa; buat nama
+  model benar-benar tercatat (ambil dari provider yang benar; jangan bandingkan beda model).
+  Tidak menukar model default secara diam-diam.
+- 2B: modul baru `citeseek/src/query_lang.rs` (atau fungsi di `search.rs`) berisi
+  `detect_language(text) -> Lang` heuristik tanpa dependency, `build_query_variants(question,
+  lang)`; tambah prompt terjemahan di `prompts.rs` + fungsi di `llm.rs` (mis.
+  `translate_query` / `translation_prompt`) dengan timeout & fallback ke query asli; tambah
+  flag/indikator di `SearchResponse` (mis. `warnings` atau field baru) dan UI `index.html`.
+  `search.rs`: pilih varian per sumber berdasarkan `SEARCH_SOURCES` (paralel dengan
+  `futures::stream::iter(...).buffer_unordered`); bila terjemahan gagal -> pakai query asli
+  + indikator.
+- 2C: `papers::dedupe_papers` sudah dedup DOI + normalized title; tambah `language` dan
+  `source` per hasil (field `language` di `Paper`/`SearchResult`; asumsi: tambah kolom
+  `papers.language` di migrasi Phase 1 atau simpan di payload hasil saja — pilih minimal).
+- 2D: ubah `search.rs::rank_by_embedding` agar mengembalikan skor cosine; embed query asli 1
+  call, embed Title+Abstract batch dengan model yang sama, pakai `cosine_similarity`;
+  tambahkan badge similarity % + badge bahasa di kartu `index.html`; filter All/EN/ID
+  (permukaan `Filters`/query param + JS).
+- 2E: modal simpan di `index.html` sudah ada; pindahkan download PDF ke
+  `<workspace_root>/collections/<koleksi>/` lewat `workspace.rs`; bila tak ada PDF OA,
+  simpan metadata+abstrak dan tampilkan tombol "Upload Local PDF" (hubungkan ke endpoint
+  upload yang ada `POST /api/collections/{id}/upload` di `api.rs`).
+- 2F test (mocked, tanpa jaringan): cosine & re-rank (perluas test `vector.rs`/`papers.rs`),
+  dedup DOI/title (sudah ada), pemilihan query per sumber, fallback terjemahan; 86 test lama
+  tetap hijau.
+
+### Phase 3 — Ingestion PDF -> Markdown -> Chunk -> Embed
+
+- `ingestion.rs`: tambah konversi Markdown per halaman dengan marker `<!-- page: N -->`
+  (dari `PdfConverter::convert` / `PageChunk`); simpan PDF ke folder koleksi via
+  `workspace.rs`; `chunk_pages` dipertahankan/diperluas untuk menghasilkan
+  `markdown_text` + `page_number`; embed dengan model dari pool (catat `embedding_model`
+  aktual); tulis ke `chunk_embeddings` lewat fungsi baru di `store.rs` (mis.
+  `save_chunk_embeddings`), tetap mempertahankan tabel `chunks`/`embeddings` atau migrasi
+  sesuai kebutuhan agar 86 test lama tidak rusak; status gagal jelas untuk PDF scan/kosong.
+- Trigger: panggil dari `collections.rs::save_paper_to_collection` dan
+  `upload_pdf_to_collection` setelah PDF tersimpan.
+- Test: chunker (batas halaman, overlap, teks kosong), scanned/empty PDF gagal dengan status
+  jelas.
+
+### Phase 4 — Collection Chat semantic chunk retrieval
+
+- `chat.rs`: embed input chat 1 call; cari di `chunk_embeddings` dengan filter
+  `collection_id = active` dan `embedding_model` sama (bukan lewat paper_ids saja); Top-K
+  cosine; kembalikan kartu ranking (skor, judul dokumen, page_number, snippet Markdown, aksi
+  buka PDF halaman X) — perluas `ChatResponse`/`SourceGroup` atau tipe baru di `chat.rs`;
+  pastikan chunk koleksi lain tidak pernah ikut (query SQL `WHERE collection_id = ?`).
+- `store.rs`: fungsi `load_chunk_embeddings(pool, collection_id, model)`.
+- `static/chat.html`: tampilkan kartu ranking + skor + tombol "Open in PDF (Page X)".
+- Test: urutan top-K; scoping koleksi (chunk koleksi lain tidak muncul).
+
+### Phase 5 — PDF.js viewer
+
+- `main.rs`: sajikan `static/` (mis. route `/static/{*path}` handler manual dengan MIME map
+  termasuk `.mjs -> text/javascript`, atau `tower-http` ServeDir — belum ada di
+  Cargo.toml; verifikasi versi sebelum menambah; prefer handler manual tanpa dependency).
+  Jangan ubah `static/pdfjs/**`.
+- `api.rs`: route baru `GET /api/collections/{collection_id}/documents/{doc_id}/pdf`
+  streaming PDF dari `resolve_relative(workspace_root, pdf_rel_path)`, tolak path di luar
+  root (403/400); nama route di `main.rs::build_router`.
+- `static/chat.html` (dan/atau halaman viewer): buka viewer URL
+  `/static/pdfjs/web/viewer.html?file=<encoded_pdf_url>&page=<n>&highlight=<encoded_snippet>`;
+  tambah script pendamping yang menunggu viewer siap, jump ke halaman, normalisasi whitespace/
+  line break pada text layer, bungkus span cocok dengan
+  `<mark class="citeseek-highlight">` (kuning), scroll smooth.
+- Test: validasi path/traversal (unit test `resolve_relative`/handler), route menolak `..`
+  dan absolute path.
+
+### Phase 6 — Final verification
+
+- Jalankan `cargo check` dan `cargo test`; salin ringkasan output nyata; daftar file
+  ditambah/diubah, yang belum selesai, semua asumsi.
+
+## Rules
+
+### ANTI-HALLUCINATION RULES
+
+1. NEVER invent file names, modules, functions, structs, SQLite tables/columns, crates, or endpoints. Reference only what you READ from the repo.
+2. If something is not found, write "NOT FOUND: <what>", choose the safest minimal option, state the assumption, continue.
+3. New crates: check `Cargo.toml` first, use only versions that really exist on crates.io, justify each addition. Prefer no new dependency.
+4. Minimal diffs. Never edit old migrations; add new ones.
+5. Never claim "tests pass" without running `cargo test` and reading the output.
+6. After every phase: `cargo check` (and `cargo test` if logic changed), fix failures, then `git commit -m "phase N: <summary>"`.
+7. Token economy: targeted reads, no re-reading, terse output.
+8. If your context was compacted or summarized, immediately re-read NOTES_CITESEEK.md and `git log --oneline -10` before continuing; do not rely on remembered names from before the compaction.
+
+### PROJECT CONTEXT
+
+- Stack: Rust backend + SQLite, embedded static web frontend (`static/`), Multi-Key Embedding API Pool (already exists).
+- 86 unit tests currently pass; all must stay green; add tests for new modules.
+- Never send raw PDF binary to an embedding model: PDF -> clean Markdown (with `<!-- page: N -->`) -> chunk -> embed.
+- Abstract embeddings (Search) and full-text chunk embeddings (Collection Chat) live in separate SQLite tables.
+- Every stored vector records the embedding model that produced it; never compare vectors from different models.
+- Clean idiomatic Rust; vanilla HTML/CSS/JS; no unnecessary dependencies.
+
+## Phase descriptions
+
+### PHASE 1 — Schema & Local Workspace
+- New migration (never edit old ones): collections, relative PDF path per document, and a `chunk_embeddings` table (doc_id, collection_id, page_number, chunk_index, markdown_text, embedding BLOB, embedding_model).
+- Workspace manager: default `Documents/CiteSeek/`, changeable from the Settings UI (API endpoint + UI field), stored in config/SQLite. Layout:
+  ```
+  <workspace_root>/
+  ├── citeseek.db
+  └── collections/<sanitized-collection-name>/<Year>_<FirstAuthor>_<ShortTitle>.pdf
+  ```
+- Store ONLY relative paths in the DB so moving the folder across drives/machines never breaks links.
+- Sanitize collection/file names; block path traversal (`..`, absolute paths).
+- Unit tests: sanitization, relative-path handling.
+
+### PHASE 2 — Search: bilingual (EN + ID) retrieval & abstract-embedding re-rank
+2A. Check first: which embedding model the pool uses now and whether it is multilingual; each source's language and API options; whether an LLM client exists for translation. If the model is NOT multilingual: do not swap silently; make the model name configurable, record 2-3 options (name, vector dimension, consequences) in the notes, keep the current model as default, continue.
+2B. Bilingual query: detect query language; produce Indonesian and English variants (keep technical terms untranslated where natural); send the matching variant to each source (EN sources get EN, ID sources get ID, mixed get both), in parallel. If translation fails/times out, fall back to the original query and show a visible UI indicator.
+2C. Merge & dedup: dedup by DOI, else by normalized title (lowercase, strip punctuation/extra spaces). Keep `language` and `source` per result.
+2D. Cross-lingual re-rank: do NOT download or embed full PDFs during search (metadata + abstracts only). Embed the user's ORIGINAL query (1 call) and (Title + Abstract) of each result in batches via the Multi-Key Pool with the SAME model. If a result has both ID and EN abstracts, use the better language match or the max score. Cosine similarity -> re-rank -> similarity % badge and language badge (EN/ID) on each card. Add a language filter: All / EN / ID.
+2E. Save to Collection: dropdown/modal on each card to pick or create a collection. If an Open-Access PDF URL exists, download into `<workspace_root>/collections/<collection>/`. If paywalled/unavailable, save metadata + abstract and show an "Upload Local PDF" button.
+2F. Tests: cosine similarity and re-ranking; dedup (same DOI; same title with different case/punctuation); per-source query selection and translation-failure fallback (mocked, no network). Old 86 tests stay green.
+
+### PHASE 3 — Ingestion: PDF -> Markdown -> Chunk -> Embed
+- Triggered whenever a PDF is added to a collection (auto-download or manual upload).
+- Save the .pdf in the collection folder. Extract text page by page into clean Markdown (headings, paragraphs, lists, explicit `<!-- page: N -->` markers).
+- Split into overlapping semantic chunks keeping doc_id, collection_id, page_number, chunk_index, markdown_text.
+- Embed `markdown_text` via the Multi-Key Pool (same model as Phase 2) and persist to `chunk_embeddings` with the model name.
+- Tests: chunker (page boundaries, overlap, empty text) and a scanned/empty-PDF case that fails gracefully with a clear status.
+
+### PHASE 4 — Collection Chat: pure semantic chunk retrieval
+- Embed the chat input (1 call). Search `chunk_embeddings` strictly within the active collection (full-text chunks, NOT abstracts). Works across languages because the model is shared.
+- Rank Top-K by cosine similarity (Rank #1, #2, #3...). Each ranked card shows: score, document title, page number, matched Markdown snippet, and an "Open in PDF (Page X)" button.
+- Tests: top-K ordering; collection scoping (chunks from other collections never appear).
+
+### PHASE 5 — Embedded PDF.js viewer with page jump & highlight
+- pdf.js (official dist) is ALREADY placed manually at `static/pdfjs/build/` and `static/pdfjs/web/`. Do not download or modify those files. Viewer URL: `/static/pdfjs/web/viewer.html?file=<encoded_pdf_url>&page=<n>&highlight=<encoded_snippet>`.
+- Make sure the Rust server serves `.mjs` files with a JavaScript MIME type (`text/javascript`), otherwise the viewer fails to load.
+- Safe route `/api/collections/:collection_id/documents/:doc_id/pdf` streaming the local PDF. Resolve the path inside the workspace root; reject anything outside it.
+- Add a script alongside the viewer: jump to the page, normalize whitespace/line breaks in the text layer, wrap matching spans in `<mark class="citeseek-highlight">` (yellow), scroll smoothly into view.
+- Tests: route path validation (traversal attempts rejected).
+
+### PHASE 6 — Final verification
+- Run `cargo check` and `cargo test`; paste real summarized output.
+- List all files added/changed, what is unfinished, and every assumption made.
+
+# DECISIONS (override conflicting parts of NOTES_CITESEEK.md)
+This app is BYOK: the user chooses LLM/embedding provider, key and model via `ai_providers` / `ai_api_keys`. The app never picks a model.
+1. FIRST fix the model-name mismatch: the embedding model recorded with every vector MUST be the model actually used in the request (provider `model_name` from DB when used, else the env model), not `EmbeddingClient::model()` blindly. Expose the actual model used from the embed call.
+2. Retrieval (search re-rank and chat) must only compare vectors with the same model AND the same dimension. On mismatch: skip those vectors and surface a clear warning ("documents were embedded with another model, re-embed needed"); never panic.
+3. Do NOT assume the model is multilingual. Remove the "model options" idea. Instead, show a hint in Settings that EN+ID search needs a multilingual embedding model.
+4. Translation: do NOT add a new LLM call. Extend `expand_queries` (one call) to also return EN and ID variants. If no LLM provider is configured or the call fails, fall back to the original query with a visible UI indicator.
+5. Keep `citeseek.db` in `DATA_DIR`. `workspace_root` only controls where collection PDF folders live; store it in a new `app_settings` table (default under the OS Documents folder via env/known-folder lookup, no new crate unless justified).
+6. Backward compatibility: existing installs keep PDFs at `data/pdfs/<hash>.pdf`. `pdf_rel_path = NULL` means "use the legacy path". Never auto-move or delete old files; all existing routes keep working.
+7. Do NOT create a new `chunk_embeddings` table. Reuse `chunks` + `embeddings`. Phase 4 filters `is_abstract = 0`; Phase 2 abstract embeddings keep using `is_abstract = 1` rows. Add only the columns/migrations that are truly missing (e.g. page marker handling, `pdf_rel_path`, language).
+8. Search currently runs sources sequentially; make source calls concurrent with a sensible cap.
