@@ -572,3 +572,97 @@ Assumptions:
 - Highlight mencocokkan teks yang dinormalisasi per span atau gabungan span berurutan; skor
   kecocokan/ambiguitas tidak dihitung.
 - Path PDF koleksi mengikuti aturan workspace (Decision #5/#6) dan route lama tetap ada.
+
+## Session 5 result
+
+### Inspeksi nilai hardcoded (sebelum perubahan)
+
+- `citeseek/src/embeddings.rs`: `EMBED_TIMEOUT = 120s`, `BATCH_SIZE = 32`,
+  `MAX_CONCURRENCY = 3`; tidak ada prefix query/passage; HTTP client timeout 120s.
+- `citeseek/src/llm.rs`: `MAX_LLM_CONCURRENCY = 3`, `LLM_TIMEOUT = 180s`,
+  `MAX_ABSTRACT_CHARS = 1200`; `ChatRequest.temperature` selalu dikirim `0`, tidak ada
+  `max_tokens`.
+- `citeseek/src/chat.rs`: `MAX_RETRIEVED_CHUNKS = 12` (Top-K retrieval), `MAX_HISTORY_TURNS = 3`,
+  `DEFAULT_ANSWER_LENGTH = "ringkas dan padat"`; belum ada context token budget.
+- `citeseek/src/search.rs`: `MAX_RANKED_PAPERS = 25`, `MAX_CONCURRENT_SOURCE_CALLS = 4`;
+  tiap sumber dipanggil dengan limit 10.
+- `citeseek/src/answer.rs`: `SUMMARY_CONCURRENCY = 3`, `MIN_RELEVANCE = 6.0`.
+- `citeseek/src/ai.rs`: `test_connection` timeout 20s dan `max_tokens: 8` (khusus tes koneksi).
+- `citeseek/src/config.rs`: tidak ada parameter batch/concurrency/timeout/Top-K/temperature.
+- `citeseek/src/ingestion.rs`: `MAX_CHUNK_WORDS = 600`, `CHUNK_OVERLAP_WORDS = 75`
+  (tidak diubah pada sesi ini).
+
+Done:
+- Migrasi baru `citeseek/migrations/0003_provider_options.sql`:
+  `ALTER TABLE ai_providers ADD COLUMN options_json TEXT` (NULL = semua default; migrasi lama
+  tidak diubah).
+- Modul baru `citeseek/src/provider_options.rs`: `RawOptions` (semua field `Option`,
+  `#[serde(default)]`, `deny_unknown_fields`), `EmbeddingOptions`, `LlmOptions`,
+  `validate` (menolak nol/negatif/di luar rentang/field role salah/field tak dikenal),
+  `merge_embedding`/`merge_llm` (satu-satunya tempat merge override di atas default + clamp),
+  parser JSON tersimpan (JSON rusak/NULL -> default). Default: `batch_size=32`,
+  `concurrency=3`, `timeout_secs=120`, prefix kosong, `chat_top_k=12`,
+  `context_token_budget=32000`, `timeout_secs=180`, `max_output_tokens`/`temperature` = None.
+- `embeddings.rs`: batch size, concurrency, timeout per-request, `query_prefix`/`passage_prefix`
+  dari opsi provider aktif; `embed_query_with_model` dan `embed_passages_with_model`;
+  dimensi vektor hasil respons pertama dicatat ke `app_settings`
+  (`embedding_dimension:<provider_id>`). Semaphore tetap dihapus karena konkurensi diatur
+  opsi. `ingestion.rs`, `search.rs`, `chat.rs`, `compare.rs` memakai jalur query/passage yang
+  sesuai.
+- `llm.rs`: `temperature`/`max_tokens` hanya diserialisasi jika di-override
+  (`skip_serializing_if`); timeout per-request dari opsi provider.
+- `ai.rs`: `options` diterima di create/update (opsional, tidak mengubah request lama),
+  dikembalikan di list/create/update response sebagai
+  `options: { defaults, effective, overridden }`, plus `dimension` read-only untuk embedding;
+  `ProviderCredential` membawa `provider_id` dan `options_json`; helper
+  `effective_llm_options` untuk chat.
+- `chat.rs`: Top-K chat dari `options.chat_top_k` (default 12); `context_token_budget`
+  dipakai `trim_evidence_to_budget` (perkiraan 4 karakter = 1 token; potong chunk terakhir
+  atau buang sisanya).
+- UI `static/settings.html`: per kartu provider ada `<details>` collapsed
+  "Pengaturan lanjutan" berisi field sesuai role, placeholder = nilai default, nilai terisi
+  hanya untuk field yang di-override, tombol "Simpan pengaturan" dan "Reset ke default",
+  help satu baris berbahasa Indonesia, serta tampilan dimensi vektor read-only untuk
+  embedding. Help prefix menyebut prefix berbeda membuat vektor tidak kompatibel sehingga
+  perlu embedding ulang.
+- Test baru: default = nilai lama; NULL/JSON rusak -> default; parsing/merge/clamp;
+  penolakan nilai invalid (nol, negatif, di luar rentang, field role salah, field asing);
+  batching mengikuti `batch_size` (wiremock, 5 teks/batch 2 -> 3 request); prefix query/passage
+  diterapkan; dimensi tercatat; `temperature`/`max_tokens` hanya dikirim saat di-override;
+  Top-K/context budget (helper + pembacaan opsi dari DB provider).
+
+Verification (real output):
+- `cargo check`: `Finished \`dev\` profile [unoptimized + debuginfo] target(s) in 4.54s`.
+- `cargo test`: `test result: ok. 118 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;
+  finished in 0.59s`.
+
+Not done:
+- `temperature` default berubah dari "selalu kirim 0" menjadi "tidak dikirim bila tidak
+  di-override", sesuai aturan fitur #5. Ini menyimpang dari aturan #2 (perilaku identik);
+  test lama `expand_queries_sends_prompt_and_parses_fenced_json` diperbarui untuk memastikan
+  field temperature/max_tokens tidak ada. Provider tanpa override kini memakai default
+  provider untuk temperature.
+- Konkurensi LLM (`MAX_LLM_CONCURRENCY = 3`) tidak diekspos karena tidak ada di daftar opsi
+  LLM yang diminta.
+- `MAX_RANKED_PAPERS`, `MAX_CONCURRENT_SOURCE_CALLS`, limit 10 per sumber,
+  `MAX_HISTORY_TURNS`, `SUMMARY_CONCURRENCY`, `MIN_RELEVANCE`, dan timeout/max_tokens
+  `test_connection` (20s/8) tidak dijadikan opsi.
+- Chunk size 600 kata/overlap 75 tidak diubah (sesuai aturan #8). Rekomendasi: bila perlu,
+  jadikan setting global aplikasi (bukan per-provider) karena mengubahnya mengubah seluruh
+  vektor dan butuh re-embed.
+- Tidak ada test HTTP end-to-end untuk create/update/list API opsi dan tidak ada verifikasi
+  browser manual untuk UI.
+
+Assumptions:
+- Provider dengan `options_json` NULL atau JSON rusak selalu memakai default (tidak pernah
+  gagal total).
+- `context_token_budget` default 32000 dipilih karena tidak ada nilai hardcoded lama; dengan
+  Top-K default 12 chunk (masing-masing ~600 kata) default ini tidak memotong apa pun pada
+  pemakaian normal sehingga perilaku praktis sama.
+- Jika ada beberapa provider aktif untuk satu role, konfigurasi batch/concurrency diambil dari
+  provider aktif pertama; prefix dan timeout diterapkan per kandidat provider saat request.
+- Prefix tidak disimpan sebagai metadata vektor; peringatan pencampuran hanya di help text UI.
+  Vektor dengan prefix berbeda tetap tercatat dengan nama model yang sama.
+- Dimensi vektor disimpan di `app_settings` (bukan kolom baru) karena aturan #3 membatasi
+  satu kolom baru `options_json`; nilai yang ditampilkan adalah dimensi respons embedding
+  sukses pertama per provider.
