@@ -666,3 +666,36 @@ Assumptions:
 - Dimensi vektor disimpan di `app_settings` (bukan kolom baru) karena aturan #3 membatasi
   satu kolom baru `options_json`; nilai yang ditampilkan adalah dimensi respons embedding
   sukses pertama per provider.
+
+## Session 6 result
+
+Done (commit `a4340e4`, `fix: keep temperature 0 default, add send_temperature option`):
+- `citeseek/src/provider_options.rs`: `DEFAULT_TEMPERATURE = 0.0`; `RawOptions`/`LlmOptions`
+  mendapat `send_temperature` (default `true`); field ini khusus role LLM (ditolak untuk
+  embedding), ikut di `overridden_llm`, dan `merge_llm` mengisinya.
+- `citeseek/src/llm.rs`: request `temperature` default 0 dikirim lagi saat `send_temperature`
+  true (override user menggantikan 0); false -> field `temperature` tidak diserialisasi.
+  `max_tokens` tetap hanya dikirim bila `max_output_tokens` di-override.
+- Test lama `expand_queries_sends_prompt_and_parses_fenced_json` dikembalikan mengharapkan
+  `temperature == 0.0`; test baru: `chat_omits_temperature_when_send_temperature_is_false`,
+  `send_temperature_false_is_an_override`, dan `embedding_dimension_keys_are_per_provider`.
+- `citeseek/static/settings.html`: input temperature (placeholder `0`), checkbox
+  "Kirim parameter temperature" default checked, help "Matikan jika model menolak parameter
+  ini."; checkbox selalu dikirim sebagai boolean saat simpan sehingga tidak tertimpa field lain.
+- Pemeriksaan `dimension`: sudah per provider sejak Session 5
+  (`app_settings` key `embedding_dimension:<provider_id>`), jadi tidak ada tabrakan antar
+  provider dan **tidak ada migrasi baru**.
+
+Verification (real output):
+- `cargo check`: `Finished \`dev\` profile [unoptimized + debuginfo] target(s) in 2.48s`.
+- `cargo test`: `test result: ok. 121 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;
+  finished in 0.60s`.
+
+Not done:
+- Tidak ada verifikasi browser manual untuk checkbox temperature di UI.
+
+Assumptions:
+- Nilai `temperature` yang tidak diisi user = 0 (default), bukan "tidak dikirim"; provider
+  yang menolak temperature harus mematikan `send_temperature`.
+- Checkbox `send_temperature` disimpan eksplisit saat disimpan UI (true/false) karena
+  PATCH `options` mengganti seluruh `options_json`.
