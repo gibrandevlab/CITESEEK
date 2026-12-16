@@ -14,7 +14,6 @@ use crate::prompts::fill_followup_prompt;
 use crate::store;
 use crate::vector::{InMemoryVectorStore, VectorHit, VectorRecord, VectorStore};
 
-const MAX_RETRIEVED_CHUNKS: usize = 12;
 const MAX_HISTORY_TURNS: usize = 3;
 const DEFAULT_ANSWER_LENGTH: &str = "ringkas dan padat";
 
@@ -76,6 +75,36 @@ fn snippet_text(text: &str, max_chars: usize) -> String {
     let mut snippet: String = normalized.chars().take(max_chars).collect();
     snippet.push('…');
     snippet
+}
+
+fn estimate_tokens(text: &str) -> usize {
+    text.chars().count().div_ceil(4).max(1)
+}
+
+/// Keep evidence in rank order and trim chunk text so the estimated context
+/// sent to the LLM fits within `budget_tokens` (roughly 4 chars per token).
+fn trim_evidence_to_budget(
+    evidence: Vec<answer::EvidenceItem>,
+    budget_tokens: usize,
+) -> Vec<answer::EvidenceItem> {
+    let mut remaining_tokens = budget_tokens;
+    let mut kept = Vec::new();
+    for mut item in evidence {
+        if remaining_tokens == 0 {
+            break;
+        }
+        let tokens = estimate_tokens(&item.chunk.text);
+        if tokens <= remaining_tokens {
+            remaining_tokens -= tokens;
+            kept.push(item);
+        } else {
+            let max_chars = remaining_tokens * 4;
+            item.chunk.text = item.chunk.text.chars().take(max_chars).collect();
+            kept.push(item);
+            break;
+        }
+    }
+    kept
 }
 
 fn ranked_chunks(
@@ -184,6 +213,7 @@ async fn run_chat_inner(
             "koleksi ini belum memiliki paper".to_string(),
         ));
     }
+    let llm_options = crate::ai::effective_llm_options(&state.db).await?;
     let current_model = state.embed.resolve_model().await?;
     if !request.rerun
         && request.history.is_empty()
@@ -280,7 +310,7 @@ async fn run_chat_inner(
     let mut vector_store = InMemoryVectorStore::default();
     vector_store.add(records);
     let allowed: HashSet<String> = paper_ids.iter().cloned().collect();
-    let hits = vector_store.search(&query_vector, Some(&allowed), MAX_RETRIEVED_CHUNKS);
+    let hits = vector_store.search(&query_vector, Some(&allowed), llm_options.chat_top_k);
     let ranked = ranked_chunks(&hits, &stored_chunks, &papers_by_id);
     let chunk_by_id: HashMap<i64, &store::StoredChunk> = stored_chunks
         .iter()
@@ -299,6 +329,7 @@ async fn run_chat_inner(
             paper: paper.clone(),
         });
     }
+    let evidence = trim_evidence_to_budget(evidence, llm_options.context_token_budget);
     if evidence.is_empty() {
         return Err(AppError::BadRequest(
             "tidak ada kutipan yang bisa diambil dari koleksi ini".to_string(),
@@ -587,7 +618,11 @@ mod tests {
                 })
                 .collect(),
         );
-        let hits = vector_store.search(&[1.0, 0.0], None, MAX_RETRIEVED_CHUNKS);
+        let hits = vector_store.search(
+            &[1.0, 0.0],
+            None,
+            crate::provider_options::DEFAULT_CHAT_TOP_K,
+        );
         let papers: HashMap<String, Paper> = [
             (
                 "pa".to_string(),
@@ -617,5 +652,48 @@ mod tests {
         assert!(ranked[0].score >= ranked[1].score);
         assert!(ranked.iter().all(|item| item.paper_id != "pc"));
         pool.close().await;
+    }
+
+    fn evidence_item(id: i64, text: &str) -> answer::EvidenceItem {
+        answer::EvidenceItem {
+            chunk: crate::models::Chunk {
+                id,
+                paper_id: "p".to_string(),
+                page: Some(1),
+                chunk_index: id,
+                text: text.to_string(),
+                is_abstract: false,
+            },
+            paper: Paper {
+                id: Some("p".to_string()),
+                title: "Paper".to_string(),
+                ..Paper::default()
+            },
+        }
+    }
+
+    #[test]
+    fn context_budget_trims_chunks_and_drops_the_tail() {
+        let evidence = vec![
+            evidence_item(0, &"a".repeat(40)),
+            evidence_item(1, &"b".repeat(40)),
+            evidence_item(2, &"c".repeat(40)),
+        ];
+        // 40 chars ~= 10 tokens; budget 15 keeps item 0 and truncates item 1.
+        let kept = trim_evidence_to_budget(evidence, 15);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].chunk.text.chars().count(), 40);
+        assert_eq!(kept[1].chunk.text.chars().count(), 20);
+    }
+
+    #[test]
+    fn context_budget_large_enough_keeps_everything() {
+        let evidence = vec![
+            evidence_item(0, "satu"),
+            evidence_item(1, "dua"),
+        ];
+        let kept = trim_evidence_to_budget(evidence, 1000);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[1].chunk.text, "dua");
     }
 }

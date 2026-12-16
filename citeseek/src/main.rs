@@ -21,6 +21,7 @@ mod models;
 mod openalex;
 mod papers;
 mod prompts;
+mod provider_options;
 mod pubmed;
 mod query_lang;
 mod search;

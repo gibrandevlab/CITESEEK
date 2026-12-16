@@ -8,14 +8,17 @@ use sqlx::{Row, SqlitePool};
 
 use crate::AppState;
 use crate::errors::AppError;
+use crate::provider_options::{self, RawOptions};
 
 #[derive(Debug, Clone)]
 pub struct ProviderCredential {
     pub key_id: Option<i64>,
+    pub provider_id: i64,
     pub provider_name: String,
     pub base_url: String,
     pub model_name: String,
     pub api_key: String,
+    pub options_json: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -31,6 +34,8 @@ pub struct ProviderInput {
     pub model_name: String,
     #[serde(default = "default_enabled")]
     pub is_enabled: bool,
+    #[serde(default)]
+    pub options: Option<RawOptions>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -39,6 +44,8 @@ pub struct ProviderPatch {
     pub base_url: Option<String>,
     pub model_name: Option<String>,
     pub is_enabled: Option<bool>,
+    #[serde(default)]
+    pub options: Option<RawOptions>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -72,6 +79,10 @@ struct ProviderResponse {
     model_name: String,
     is_enabled: bool,
     keys: Vec<KeyResponse>,
+    /// `{ defaults, effective, overridden }` for this provider's role.
+    options: Value,
+    /// Detected embedding dimension (read-only), `null` until first response.
+    dimension: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -114,7 +125,78 @@ fn validate_provider(input: &ProviderInput) -> Result<(), AppError> {
             "base URL harus menggunakan HTTP atau HTTPS".to_string(),
         ));
     }
+    if let Some(raw) = &input.options {
+        provider_options::validate(input.role.trim(), &provider_options::normalized(raw.clone()))?;
+    }
     Ok(())
+}
+
+/// Effective options, defaults, and overridden field names for one provider.
+fn options_payload(role: &str, options_json: Option<&str>) -> Value {
+    let raw = options_json
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .and_then(|text| serde_json::from_str::<RawOptions>(text).ok())
+        .map(provider_options::normalized)
+        .unwrap_or_default();
+    match role {
+        "llm" => json!({
+            "defaults": provider_options::llm_defaults(),
+            "effective": provider_options::merge_llm(&raw),
+            "overridden": provider_options::overridden_llm(&raw),
+        }),
+        _ => json!({
+            "defaults": provider_options::embedding_defaults(),
+            "effective": provider_options::merge_embedding(&raw),
+            "overridden": provider_options::overridden_embedding(&raw),
+        }),
+    }
+}
+
+const DIMENSION_KEY_PREFIX: &str = "embedding_dimension:";
+
+pub async fn record_embedding_dimension(
+    pool: &SqlitePool,
+    provider_id: i64,
+    dimension: usize,
+) -> Result<(), AppError> {
+    let key = format!("{DIMENSION_KEY_PREFIX}{provider_id}");
+    sqlx::query(
+        "INSERT INTO app_settings (key, value) VALUES (?, ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(key)
+    .bind(dimension.to_string())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn detected_dimension(pool: &SqlitePool, provider_id: i64) -> Option<i64> {
+    let key = format!("{DIMENSION_KEY_PREFIX}{provider_id}");
+    sqlx::query_scalar::<_, String>("SELECT value FROM app_settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+}
+
+/// Effective LLM options from the first enabled LLM provider, or defaults when
+/// only the .env fallback is configured.
+pub async fn effective_llm_options(
+    pool: &SqlitePool,
+) -> Result<provider_options::LlmOptions, AppError> {
+    let raw: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT options_json FROM ai_providers WHERE role = 'llm' AND is_enabled = 1 \
+         ORDER BY id LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(provider_options::llm_options_from_json(
+        raw.flatten().as_deref(),
+    ))
 }
 
 pub async fn active_credentials(
@@ -124,7 +206,7 @@ pub async fn active_credentials(
     validate_role(role)?;
     let rows = sqlx::query(
         "SELECT p.id AS provider_id, k.id AS key_id, p.provider_name, p.base_url, \
-         p.model_name, COALESCE(k.api_key, '') AS api_key \
+         p.model_name, p.options_json, COALESCE(k.api_key, '') AS api_key \
          FROM ai_providers p \
          LEFT JOIN ai_api_keys k ON k.provider_id = p.id AND k.is_active = 1 \
          WHERE p.role = ? AND p.is_enabled = 1 \
@@ -139,10 +221,12 @@ pub async fn active_credentials(
         .map(|row| {
             Ok(ProviderCredential {
                 key_id: row.try_get("key_id")?,
+                provider_id: row.try_get("provider_id")?,
                 provider_name: row.try_get("provider_name")?,
                 base_url: row.try_get("base_url")?,
                 model_name: row.try_get("model_name")?,
                 api_key: row.try_get("api_key")?,
+                options_json: row.try_get("options_json")?,
             })
         })
         .collect()
@@ -181,7 +265,7 @@ pub async fn list(
 ) -> Result<Json<Value>, AppError> {
     validate_role(&query.role)?;
     let providers = sqlx::query(
-        "SELECT id, role, provider_name, base_url, model_name, is_enabled \
+        "SELECT id, role, provider_name, base_url, model_name, is_enabled, options_json \
          FROM ai_providers WHERE role = ? ORDER BY id",
     )
     .bind(&query.role)
@@ -208,14 +292,23 @@ pub async fn list(
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
+        let role: String = row.try_get("role")?;
+        let options_json: Option<String> = row.try_get("options_json")?;
+        let dimension = if role == "embedding" {
+            detected_dimension(&state.db, provider_id).await
+        } else {
+            None
+        };
         result.push(ProviderResponse {
             id: provider_id,
-            role: row.try_get("role")?,
+            options: options_payload(&role, options_json.as_deref()),
+            role,
             provider_name: row.try_get("provider_name")?,
             base_url: row.try_get("base_url")?,
             model_name: row.try_get("model_name")?,
             is_enabled: row.try_get("is_enabled")?,
             keys,
+            dimension,
         });
     }
     Ok(Json(json!({ "providers": result })))
@@ -226,15 +319,21 @@ pub async fn create(
     Json(input): Json<ProviderInput>,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     validate_provider(&input)?;
+    let options_json = input
+        .options
+        .as_ref()
+        .map(|raw| provider_options::normalized(raw.clone()))
+        .and_then(|raw| provider_options::to_stored_json(&raw));
     let result = sqlx::query(
-        "INSERT INTO ai_providers (role, provider_name, base_url, model_name, is_enabled) \
-         VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO ai_providers (role, provider_name, base_url, model_name, is_enabled, options_json) \
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(input.role.trim())
     .bind(input.provider_name.trim())
     .bind(input.base_url.trim().trim_end_matches('/'))
     .bind(input.model_name.trim())
     .bind(input.is_enabled)
+    .bind(options_json)
     .execute(&state.db)
     .await?;
     Ok((
@@ -249,13 +348,14 @@ pub async fn update(
     Json(input): Json<ProviderPatch>,
 ) -> Result<Json<Value>, AppError> {
     let row = sqlx::query(
-        "SELECT role, provider_name, base_url, model_name, is_enabled \
+        "SELECT role, provider_name, base_url, model_name, is_enabled, options_json \
          FROM ai_providers WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::NotFound(format!("provider {id} tidak ditemukan")))?;
+    let new_options = input.options;
     let candidate = ProviderInput {
         role: row.try_get("role")?,
         provider_name: input
@@ -264,16 +364,25 @@ pub async fn update(
         base_url: input.base_url.unwrap_or(row.try_get("base_url")?),
         model_name: input.model_name.unwrap_or(row.try_get("model_name")?),
         is_enabled: input.is_enabled.unwrap_or(row.try_get("is_enabled")?),
+        options: new_options.clone(),
     };
     validate_provider(&candidate)?;
+    let options_json = match &new_options {
+        Some(raw) => {
+            let raw = provider_options::normalized(raw.clone());
+            provider_options::to_stored_json(&raw)
+        }
+        None => row.try_get::<Option<String>, _>("options_json")?,
+    };
     sqlx::query(
         "UPDATE ai_providers SET provider_name = ?, base_url = ?, model_name = ?, \
-         is_enabled = ? WHERE id = ?",
+         is_enabled = ?, options_json = ? WHERE id = ?",
     )
     .bind(candidate.provider_name.trim())
     .bind(candidate.base_url.trim().trim_end_matches('/'))
     .bind(candidate.model_name.trim())
     .bind(candidate.is_enabled)
+    .bind(options_json)
     .bind(id)
     .execute(&state.db)
     .await?;
@@ -442,4 +551,64 @@ pub fn routes() -> Router<AppState> {
             axum::routing::patch(update_key).delete(delete_key),
         )
         .route("/api/ai/test", axum::routing::post(test_connection))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn legacy_provider_with_null_options_uses_defaults() {
+        let pool = crate::db::test_pool().await.unwrap();
+        sqlx::query(
+            "INSERT INTO ai_providers (role, provider_name, base_url, model_name) \
+             VALUES ('embedding', 'E', 'http://example.test', 'm')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let credentials = active_credentials(&pool, "embedding").await.unwrap();
+        assert_eq!(credentials.len(), 1);
+        assert!(credentials[0].options_json.is_none());
+        assert_eq!(
+            provider_options::embedding_options_from_json(
+                credentials[0].options_json.as_deref()
+            ),
+            provider_options::embedding_defaults()
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn effective_llm_options_reads_options_from_enabled_provider() {
+        let pool = crate::db::test_pool().await.unwrap();
+        sqlx::query(
+            "INSERT INTO ai_providers \
+             (role, provider_name, base_url, model_name, is_enabled, options_json) \
+             VALUES ('llm', 'L', 'http://example.test', 'm', 1, ?)",
+        )
+        .bind(r#"{"chat_top_k":3,"context_token_budget":1024}"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let options = effective_llm_options(&pool).await.unwrap();
+        assert_eq!(options.chat_top_k, 3);
+        assert_eq!(options.context_token_budget, 1024);
+        assert_eq!(options.timeout_secs, 180);
+        assert_eq!(options.temperature, None);
+        pool.close().await;
+    }
+
+    #[test]
+    fn options_payload_exposes_defaults_effective_and_overridden() {
+        let payload = options_payload("llm", Some(r#"{"temperature":0.2}"#));
+        assert_eq!(payload["effective"]["temperature"], 0.2);
+        assert!(payload["defaults"]["temperature"].is_null());
+        assert_eq!(payload["overridden"], json!(["temperature"]));
+
+        let payload = options_payload("embedding", None);
+        assert_eq!(payload["effective"]["batch_size"], 32);
+        assert_eq!(payload["defaults"]["timeout_secs"], 120);
+        assert_eq!(payload["overridden"], json!([]));
+    }
 }

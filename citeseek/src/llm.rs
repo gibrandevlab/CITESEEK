@@ -15,9 +15,9 @@ use crate::config::Config;
 use crate::errors::AppError;
 use crate::models::Paper;
 use crate::prompts::{fill_paper_select_prompt, fill_query_expansion_prompt};
+use crate::provider_options;
 
 const MAX_LLM_CONCURRENCY: usize = 3;
-const LLM_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_ABSTRACT_CHARS: usize = 1200;
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,7 +86,12 @@ fn clean_query_list(value: Option<&Value>, limit: usize) -> Vec<String> {
 struct ChatRequest<'a> {
     model: &'a str,
     messages: &'a [ChatMessage],
-    temperature: u8,
+    /// Only sent when the user configured `temperature` on the provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f64>,
+    /// Only sent when the user configured `max_output_tokens` on the provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -142,7 +147,7 @@ impl LlmClient {
         model: impl Into<String>,
     ) -> Result<Self, AppError> {
         let http = reqwest::Client::builder()
-            .timeout(LLM_TIMEOUT)
+            .timeout(Duration::from_secs(provider_options::DEFAULT_LLM_TIMEOUT_SECS))
             .user_agent(crate::source_http::USER_AGENT)
             .build()
             .map_err(|err| AppError::Internal(format!("gagal membuat HTTP client: {err}")))?;
@@ -185,16 +190,23 @@ impl LlmClient {
         let candidates = self.request_candidates().await?;
         let mut last_error = "tidak ada provider LLM yang aktif".to_string();
         for candidate in candidates {
+            let options =
+                provider_options::llm_options_from_json(candidate.options_json.as_deref());
             let request = ChatRequest {
                 model: &candidate.model_name,
                 messages,
-                temperature: 0,
+                temperature: options.temperature,
+                max_tokens: options.max_output_tokens,
             };
             let url = format!(
                 "{}/chat/completions",
                 candidate.base_url.trim_end_matches('/')
             );
-            let mut builder = self.http.post(&url).json(&request);
+            let mut builder = self
+                .http
+                .post(&url)
+                .timeout(Duration::from_secs(options.timeout_secs))
+                .json(&request);
             if !candidate.api_key.is_empty() {
                 builder = builder.bearer_auth(&candidate.api_key);
             }
@@ -265,10 +277,12 @@ impl LlmClient {
             .into_iter()
             .map(|api_key| crate::ai::ProviderCredential {
                 key_id: None,
+                provider_id: 0,
                 provider_name: "fallback .env".to_string(),
                 base_url: self.base_url.clone(),
                 model_name: self.model.clone(),
                 api_key,
+                options_json: None,
             })
             .collect())
     }
@@ -544,7 +558,9 @@ mod tests {
         assert_eq!(requests.len(), 1);
         let body: Value = serde_json::from_slice(&requests[0].body).expect("request JSON");
         assert_eq!(body["model"], "test-model");
-        assert_eq!(body["temperature"], 0);
+        // temperature/max_tokens are omitted unless the provider overrides them
+        assert!(body.get("temperature").is_none());
+        assert!(body.get("max_tokens").is_none());
         let prompt = body["messages"][0]["content"].as_str().expect("prompt");
         assert!(prompt.contains("Question: Does caffeine help?"));
         assert!(prompt.contains("4 diverse search queries"));
@@ -727,5 +743,38 @@ mod tests {
                 Some("Bearer key-one")
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn chat_sends_provider_temperature_and_max_tokens_only_when_set() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(completion("ok")))
+            .mount(&server)
+            .await;
+        let pool = crate::db::test_pool().await.unwrap();
+        sqlx::query(
+            "INSERT INTO ai_providers \
+             (role, provider_name, base_url, model_name, is_enabled, options_json) \
+             VALUES ('llm', 'L', ?, 'm', 1, ?)",
+        )
+        .bind(server.uri())
+        .bind(r#"{"temperature":0.3,"max_output_tokens":64}"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let client = LlmClient::with_api_keys(server.uri(), vec![], "fallback")
+            .unwrap()
+            .with_db_pool(pool.clone());
+        client
+            .chat(&[ChatMessage::user("hi")])
+            .await
+            .expect("call succeeds");
+        let requests = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body["temperature"], 0.3);
+        assert_eq!(body["max_tokens"], 64);
+        pool.close().await;
     }
 }

@@ -203,14 +203,14 @@ async fn rank_by_embedding(
             model: None,
         });
     }
-    let mut query_output = embed.embed_with_model(&[query.to_string()]).await?;
+    let mut query_output = embed.embed_query_with_model(query).await?;
     let model = query_output.model.clone();
     let query_vector = query_output
         .vectors
         .pop()
         .ok_or_else(|| AppError::InvalidResponse("embedding query kosong".to_string()))?;
     let texts: Vec<String> = candidates.iter().map(paper_embedding_text).collect();
-    let candidate_output = embed.embed_with_model(&texts).await?;
+    let candidate_output = embed.embed_passages_with_model(&texts).await?;
     if candidate_output.model != model {
         warnings.push(format!(
             "documents were embedded with another model, re-embed needed \

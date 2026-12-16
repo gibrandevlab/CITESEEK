@@ -488,7 +488,7 @@ async fn vectors_for_chunks(
         ));
     }
     let texts: Vec<String> = chunks.iter().map(|chunk| chunk.text.clone()).collect();
-    let output = embed.embed_with_model(&texts).await?;
+    let output = embed.embed_passages_with_model(&texts).await?;
     Ok((output.vectors, output.model))
 }
 
