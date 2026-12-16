@@ -780,3 +780,197 @@ Commit:
   untuk bahasa sumber; fallback ke pertanyaan asli tidak berubah.
 - Normalisasi dedup query = trim + gabung whitespace + lowercase; teks query yang dikirim tidak
   diubah.
+
+## Session 8 result
+
+### Inspeksi (sebelum perubahan)
+
+- Tabel: `history` (migrasi `0001_initial.sql`) dengan kolom `id, collection_id, kind,
+  question, answer, sources_json, filters_json, llm_model, embed_model, paper_ids_json,
+  created_at`. Indeks saat ini hanya `idx_history_collection`.
+- Route `/riwayat`: `main.rs::history_page` (include `static/riwayat.html`); data diambil
+  `GET /api/history` -> `api::list_history` -> `history::list_history`, respons
+  `{ "entries": [...] }`. Handler mengembalikan field lama (`id, collection_id, kind,
+  kind_label, question, answer, sources, paper_ids, filters, llm_model, embed_model,
+  created_at`).
+- Search saat ini **bukan single JSON dan bukan progresif**: `POST /api/search`
+  (`api::start_search`) membuat job `store::create_job(&db, "search")`, spawn
+  `search::run_search_job`, mengembalikan `{ "job_id": ... }`; hasil akhir ditulis ke
+  `jobs.result_json` lewat `store::finish_job` dan client polling `GET /api/jobs/{id}`
+  (`api::get_job`). Chat sama: `POST /api/chat` (`api::start_chat`) -> job `"chat"` ->
+  `chat::run_chat_job` -> polling `/api/jobs/{id}`.
+- Tipe: `Paper` di `models.rs` (sudah punya `url`, `pdf_url`, `doi`, `abstract_text`
+  diserialisasi `"abstract"`, `source`, `language`, `similarity`); `SearchResponse` di
+  `search.rs` (`question, answer, papers, sources, warnings, reused`, `embed_model` di-skip);
+  `ChatResponse` di `chat.rs` (`question, standalone_question, answer, sources, ranked,
+  warnings, reused`, `embed_model` di-skip); `RankedChunk` (`rank, score, paper_id, title,
+  page, chunk_index, snippet, is_abstract`).
+- `store.rs`: fungsi job ada (`create_job`, `update_job`, `fail_job`, `finish_job`,
+  `get_job`) dan query papers/chunks/embeddings/koleksi. **NOT FOUND: fungsi history di
+  `store.rs`** — semua fungsi history ada di `history.rs` (`NewHistory`, `save_history`,
+  `list_history`, `find_reusable`, `parse_sources`, `normalize_paper_ids`).
+- Axum 0.8 tersedia; SSE tidak butuh crate baru. Dipilih SSE manual (`Body::from_stream` +
+  `tokio::sync::mpsc` + `futures::stream::unfold`) alih-alih polling partial `jobs.result_json`
+  agar event dikirim real-time tanpa menambah dependency/feature baru.
+
+### Desain
+
+- Reuse tabel `history` sebagai penyimpanan session (bukan tabel baru): satu baris = satu
+  session search/chat. Migrasi baru `0004_sessions.sql` menambah `session_title TEXT`,
+  `status TEXT NOT NULL DEFAULT 'done'`, `results_json TEXT`, dan indeks
+  `idx_history_created`. Migrasi lama tidak diubah. Baris lama otomatis `status='done'`,
+  `results_json=NULL`, tetap muncul di daftar session dengan judul turunan dari question.
+- Session dibuat dengan status `running` di awal kerja (`sessions::create_session`); saat
+  selesai diisi snapshot (`sessions::complete_session`) dengan status `done`/`partial`; jika
+  gagal di tengah ditandai `failed` (`sessions::fail_session`) berisi `{"error": "..."}`.
+- Snapshot search menyimpan hasil final terurut beserta `rank` dan `score` (tanpa menjalankan
+  ulang pencarian); snapshot chat menyimpan `messages`, `sources`, `ranked`, dan `pdf_targets`
+  (collection_id, doc_id/paper_id, page, snippet, score, rank).
+- Sumber pencarian dikelompokkan per source: tiap source menjalankan seluruh varian query-nya
+  berurutan, antar-source tetap paralel dengan batas `MAX_CONCURRENT_SOURCE_CALLS = 4`.
+  Ini memungkinkan satu event `source_done`/`source_failed` per source dengan warning
+  terkolaps seperti Session 7.
+- Event progress: `started` -> `source_done`/`source_failed` per source -> `scoring` ->
+  `final` (plus `error` bila pipeline gagal). Paper pada `source_done` unranked
+  (`similarity: null`) dan sudah didedup terhadap paper yang pernah dikirim.
+- Platform streaming: `POST /api/search/stream` membuat session + `tokio::sync::mpsc`, spawn
+  worker, dan mengembalikan `text/event-stream`. Jika client putus, receiver di-drop; worker
+  tetap menyelesaikan pipeline dan menyimpan snapshot session (tidak panik, tidak ada task
+  menggantung di luar worker).
+
+### Done
+
+- Migrasi `citeseek/migrations/0004_sessions.sql`.
+- Modul baru `citeseek/src/sessions.rs`: tipe `SessionSummary`, `SessionDetail`, snapshot
+  `SearchSnapshot`/`SearchSnapshotResult`, `ChatSnapshot`/`ChatSnapshotMessage`/`PdfTarget`,
+  fungsi `create_session`, `complete_session`, `fail_session`, `list_sessions`,
+  `get_session`, `delete_session`, `rename_session`, `search_snapshot_json`,
+  `chat_snapshot_json`, `title_from_question`, `display_title`.
+- `models.rs`/`history.rs`: `HistoryEntry` mendapat `session_title`, `status`,
+  `results_json`; `list_history`/`from_row` membaca kolom baru; `find_reusable` hanya memakai
+  baris `status='done'`.
+- `search.rs`: event `SearchEvent` (+ `SourceDescriptor`), pipeline `run_search_inner` /
+  `run_search_pipeline`, `run_search_stream_job`, `run_search_job` lama tetap ada dan tetap
+  mengembalikan `SearchResponse` di job; session dibuat dan disimpan untuk kedua jalur.
+- `chat.rs`: `run_chat_job` membuat session di awal, menyimpan snapshot chat di akhir
+  (termasuk jalur `reused`), menandai `failed` saat error.
+- `api.rs`/`main.rs`: route baru `POST /api/search/stream`, `GET /api/sessions`,
+  `GET/DELETE/PATCH /api/sessions/{id}`; `GET /api/history` tetap ada (field baru ditambahkan
+  secara aditif); `POST /api/search` dan `POST /api/chat` beserta polling `/api/jobs/{id}`
+  tidak berubah.
+- Test baru: round-trip create/list/get/rename/delete session; snapshot search round-trip
+  mempertahankan link, skor, rank, filter; snapshot chat menyimpan messages/ranked/pdf_targets;
+  baris history lama tetap terdaftar dan bisa dibuka; membuka session tidak memanggil
+  embedding/LLM (MockServer zero request); urutan event streaming
+  `started -> source_done/source_failed* -> scoring -> final`, source gagal mengirim
+  `source_failed` dan pencarian tetap selesai, urutan final menurun berdasarkan skor.
+
+### API contract (untuk frontend)
+
+Base sama seperti sekarang; semua JSON UTF-8.
+
+1. **Progressive search (SSE over POST)**
+   - `POST /api/search/stream`
+   - Request body sama dengan `POST /api/search`: `{ "question": "...", "filters": {...},
+     "answer_length": null, "rerun": false }`.
+   - Response `Content-Type: text/event-stream; charset=utf-8`, tiap event:
+     `event: <name>\ndata: <json>\n\n`. Field `"event"` juga ada di dalam JSON data.
+   - Urutan sukses: `started` -> `source_done`/`source_failed` (per source) -> `scoring` ->
+     `final`.
+   - Bentuk data:
+     - `started`: `{"event":"started","session_id":"...","question":"...",
+       "sources":[{"id":"openalex","label":"OpenAlex"}, ...7 sumber...]}`
+     - `source_done`: `{"event":"source_done","source":"openalex","label":"OpenAlex",
+       "papers":[{"id":...,"title":...,"authors":[...],"year":...,"journal":...,
+       "doi":...,"url":...,"pdf_url":...,"abstract":...,"source":"open_alex",
+       "language":...,"similarity":null, ...}], "warning":null}`
+     - `source_failed`: `{"event":"source_failed","source":"pubmed","label":"PubMed",
+       "warning":"PubMed: gagal dihubungi, 1 query dilewati"}`
+     - `scoring`: `{"event":"scoring","candidates":12}`
+     - `final`: `{"event":"final","session_id":"...","response":{SearchResponse}}`
+     - `error`: `{"event":"error","session_id":"...","message":"..."}` lalu stream berakhir;
+       session berstatus `failed`.
+   - Karena POST, `EventSource` bawaan browser tidak bisa dipakai; frontend perlu membaca
+     response stream via `fetch` + `ReadableStream` (parse blok `event:`/`data:`).
+   - `POST /api/search` lama tetap mengembalikan `{"job_id":"..."}` dan hasil akhir tetap
+     tersedia via `GET /api/jobs/{id}` (bentuk `SearchResponse` tidak berubah); session juga
+     tersimpan, tetapi `session_id` tidak ditambahkan ke respons lama.
+
+2. **Session list**
+   - `GET /api/sessions?kind=search|chat&collection_id=<id>&limit=100&offset=0`
+   - `kind` opsional; `limit` 1..200 (default 100); `offset` >=0 (default 0).
+   - Respons: `{"sessions":[{"id":"...","kind":"search","kind_label":"Pencarian",
+     "title":"...","question":"...","status":"running|done|partial|failed",
+     "collection_id":null|"...","created_at":"YYYY-MM-DDTHH:MM:SS",
+     "result_count":N,"has_results":true|false}]}`; urut terbaru dulu (`created_at DESC,
+     id DESC`).
+
+3. **Session detail (reopen, tanpa memanggil API eksternal)**
+   - `GET /api/sessions/{id}` -> `{"session":{...}}`; 404 bila tidak ada.
+   - Field: `id, kind, kind_label, title, question, status, collection_id, created_at,
+     answer, sources, paper_ids, filters, llm_model, embed_model, results, has_results`.
+   - `results` = snapshot ter-parse (lihat di bawah) atau `null` untuk baris lama.
+   - Snapshot search (`results`):
+     `{"kind":"search","question":"...","filters":{...},"warnings":[...],
+     "llm_model":"...","embed_model":"..."|null,"result_count":N,
+     "results":[{"rank":1,"score":0.87,"id":...,"title":...,"authors":[...],
+     "year":...,"journal":...,"doi":...,"url":...,"pdf_url":...,"abstract":...,
+     "source":"open_alex","language":"en","similarity":0.87,...}]}`
+     (field Paper di-flatten; `score` dan `similarity` berisi skor cosine yang sama).
+   - Snapshot chat (`results`):
+     `{"kind":"chat","collection_id":"...","question":"...","standalone_question":"...",
+     "answer":"...","messages":[{"role":"user"|"assistant","content":"..."}],
+     "sources":[SourceGroup],"ranked":[{"rank":1,"score":0.8,"paper_id":"...",
+     "title":"...","page":3,"chunk_index":0,"snippet":"...","is_abstract":false}],
+     "pdf_targets":[{"collection_id":"...","doc_id":"...","paper_id":"...","title":"...",
+     "page":3,"snippet":"...","score":0.8,"rank":1}],"warnings":[...],"reused":false,
+     "llm_model":"...","embed_model":"...","result_count":N}`.
+     Untuk "Open in PDF (Page X)" gunakan `pdf_targets` (atau `ranked` + collection_id
+     top-level).
+
+4. **Delete session**
+   - `DELETE /api/sessions/{id}` -> `{"deleted":true}`; 404 bila tidak ada.
+
+5. **Rename session**
+   - `PATCH /api/sessions/{id}` body `{"title":"Judul baru"}` -> `{"session":{...}}`;
+     400 bila kosong atau >200 karakter; 404 bila tidak ada.
+
+6. **History lama**
+   - `GET /api/history` tetap ada dengan bentuk respons lama; field aditif `title`,
+     `session_title`, `status`, `has_results` ditambahkan. `GET /api/chat`, `POST /api/chat`,
+     `GET /api/jobs/{id}`, dan job polling tidak berubah.
+
+### Verification (real output)
+
+- `cargo check`: `Finished \`dev\` profile [unoptimized + debuginfo] target(s) in 1.75s`.
+- `cargo test`: `test result: ok. 134 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;
+  finished in 1.11s`.
+
+### Not done
+
+- Frontend tidak diubah: `index.html`, `chat.html`, `riwayat.html` masih memakai endpoint
+  lama/polling job; belum ada UI daftar session, reopen, atau konsumsi SSE.
+- Tidak ada test HTTP end-to-end untuk handler SSE `POST /api/search/stream` dan handler
+  session (`GET/DELETE/PATCH /api/sessions`); yang diuji adalah pipeline event lewat channel,
+  fungsi persistence session, dan route lama tetap lolos test e2e.
+- Tidak ada verifikasi browser manual.
+- Tidak ada endpoint pencarian teks di daftar session (hanya filter `kind`/`collection_id`
+  dan pagination).
+
+### Assumptions
+
+- Satu pertukaran chat = satu baris session/riwayat. Riwayat multi-turn yang dikirim client
+  (`request.history`) disimpan sebagai `messages` di snapshot chat; tidak ada `session_id`
+  induk baru.
+- Session chat dibuat untuk setiap job chat, termasuk respons `reused`; sesi search dibuat
+  untuk jalur `/api/search` lama maupun `/api/search/stream`.
+- Status `partial` untuk search yang selesai tetapi ada sumber gagal (warning mengandung
+  `query dilewati`); chat sukses berstatus `done`.
+- Dedup progresif `source_done` memakai DOI ternormalisasi lalu judul ternormalisasi; snapshot
+  final memakai `papers::dedupe_papers` dan batas `MAX_RANKED_PAPERS = 25` seperti perilaku
+  lama.
+- Snapshot search hanya berisi hasil final yang sudah difilter/diurutkan; `filters` tetap
+  disimpan baik di kolom `filters_json` maupun di dalam snapshot.
+- Serialisasi `Paper.source` memakai serde yang sudah ada (`OpenAlex` -> `"open_alex"`), bukan
+  `Source::as_str()` (`"openalex"`), karena snapshot memakai `Paper` apa adanya.
+- Tidak ada crate atau feature Axum baru; SSE diimplementasikan manual dengan `Body::from_stream`.
