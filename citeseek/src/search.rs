@@ -18,6 +18,9 @@ use crate::AppState;
 
 const MAX_RANKED_PAPERS: usize = 25;
 const MAX_CONCURRENT_SOURCE_CALLS: usize = 4;
+/// arXiv and Semantic Scholar are the most rate-limited sources; only the
+/// original question plus one best variant are sent to each.
+const MAX_VARIANTS_RATE_LIMITED_SOURCES: usize = 2;
 const SEARCH_SOURCES: &[Source] = &[
     Source::OpenAlex,
     Source::Crossref,
@@ -147,7 +150,7 @@ pub(crate) fn build_source_tasks(
                 QueryLang::Indonesian => &expansion.indonesian,
                 QueryLang::Unknown => &[],
             };
-            let (queries, fallback) = if !variants.is_empty() {
+            let (mut queries, fallback) = if !variants.is_empty() {
                 (variants.to_vec(), false)
             } else if detected == *language && !expansion.queries.is_empty() {
                 (expansion.queries.clone(), false)
@@ -157,11 +160,21 @@ pub(crate) fn build_source_tasks(
             if fallback {
                 used_fallback = true;
             }
+            if matches!(*source, Source::Arxiv | Source::SemanticScholar) {
+                let mut limited = Vec::new();
+                limited.push(question.to_string());
+                if let Some(best) = queries.first() {
+                    limited.push(best.clone());
+                }
+                limited.truncate(MAX_VARIANTS_RATE_LIMITED_SOURCES);
+                queries = limited;
+            }
             for query in queries {
+                let key = query_dedup_key(&query);
                 if !tasks
                     .iter()
                     .any(|(existing_source, existing)| {
-                        existing_source == source && existing == &query
+                        existing_source == source && query_dedup_key(existing) == key
                     })
                 {
                     tasks.push((*source, query));
@@ -170,6 +183,35 @@ pub(crate) fn build_source_tasks(
         }
     }
     (tasks, used_fallback)
+}
+
+/// Normalize a query for duplicate detection: trim, collapse whitespace, and
+/// lowercase. The original query text is still what gets sent.
+fn query_dedup_key(query: &str) -> String {
+    query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// One warning line per failed source; full per-query errors stay in logs.
+fn collapse_source_failure(source: Source, errors: &[String]) -> String {
+    let rate_limited = errors.iter().any(|error| error.contains("HTTP 429"));
+    let count = errors.len();
+    if rate_limited {
+        format!(
+            "{}: dibatasi (429), {} query dilewati",
+            source_label(source),
+            count
+        )
+    } else {
+        format!(
+            "{}: gagal dihubungi, {} query dilewati",
+            source_label(source),
+            count
+        )
+    }
 }
 
 fn paper_embedding_text(paper: &Paper) -> String {
@@ -313,7 +355,7 @@ async fn run_search_inner(
     }
 
     let mut papers_found: Vec<Paper> = Vec::new();
-    let mut failures = 0usize;
+    let mut failures: Vec<(Source, String)> = Vec::new();
     let total_sources = SEARCH_SOURCES.len();
     let task_count = tasks.len();
     progress(
@@ -336,18 +378,37 @@ async fn run_search_inner(
     let attempts = results.len();
     for (source, query, result) in results {
         match result {
-                Ok(mut found) => papers_found.append(&mut found),
-                Err(err) => {
-                    failures += 1;
-                    warnings.push(format!(
-                        "{} gagal untuk query \"{}\": {err}",
-                        source_label(source),
-                        truncate_chars(&query, 60)
-                    ));
-                }
+            Ok(mut found) => papers_found.append(&mut found),
+            Err(err) => {
+                tracing::warn!(
+                    source = source_label(source),
+                    query = %truncate_chars(&query, 120),
+                    error = %err,
+                    "query sumber gagal"
+                );
+                failures.push((source, err.to_string()));
+            }
         }
     }
-    if failures == attempts && papers_found.is_empty() {
+    let mut grouped_failures: Vec<(Source, Vec<String>)> = Vec::new();
+    for (source, message) in failures {
+        if let Some((_, messages)) = grouped_failures
+            .iter_mut()
+            .find(|(existing, _)| *existing == source)
+        {
+            messages.push(message);
+        } else {
+            grouped_failures.push((source, vec![message]));
+        }
+    }
+    let failure_count: usize = grouped_failures
+        .iter()
+        .map(|(_, messages)| messages.len())
+        .sum();
+    for (source, messages) in &grouped_failures {
+        warnings.push(collapse_source_failure(*source, messages));
+    }
+    if failure_count == attempts && papers_found.is_empty() {
         return Err(AppError::External(format!(
             "semua sumber gagal: {}",
             warnings.join("; ")
@@ -602,6 +663,81 @@ mod tests {
         assert!(tasks.iter().all(|(_, query)| query == "original question"));
     }
 
+    #[test]
+    fn rate_limited_sources_get_at_most_two_variants_with_normalized_dedup() {
+        let expansion = QueryExpansion {
+            queries: vec!["Original Question".to_string()],
+            english: vec![
+                "  original   question ".to_string(),
+                "varian kedua".to_string(),
+                "varian ketiga".to_string(),
+                "varian keempat".to_string(),
+            ],
+            indonesian: vec!["variasi bahasa indonesia".to_string()],
+        };
+        let (tasks, _) =
+            build_source_tasks(&expansion, QueryLang::English, "Original Question");
+        for source in [Source::Arxiv, Source::SemanticScholar] {
+            let count = tasks
+                .iter()
+                .filter(|(existing, _)| *existing == source)
+                .count();
+            assert!(count <= 2, "{source:?} menerima {count} variasi query");
+        }
+        let arxiv_queries: Vec<&str> = tasks
+            .iter()
+            .filter(|(source, _)| *source == Source::Arxiv)
+            .map(|(_, query)| query.as_str())
+            .collect();
+        assert!(!arxiv_queries.contains(&"  original   question "));
+
+        let duplicate_expansion = QueryExpansion {
+            queries: Vec::new(),
+            english: vec![
+                "kafein  memori".to_string(),
+                "KAFEIN memori".to_string(),
+                "kafein memori kerja".to_string(),
+            ],
+            indonesian: Vec::new(),
+        };
+        let (tasks, _) =
+            build_source_tasks(&duplicate_expansion, QueryLang::English, "pertanyaan lain");
+        let openalex_queries: Vec<&str> = tasks
+            .iter()
+            .filter(|(source, _)| *source == Source::OpenAlex)
+            .map(|(_, query)| query.as_str())
+            .collect();
+        assert_eq!(
+            openalex_queries,
+            vec!["kafein  memori", "kafein memori kerja"],
+            "query duplikat setelah normalisasi harus dikirim sekali"
+        );
+    }
+
+    #[test]
+    fn repeated_source_errors_collapse_into_one_warning() {
+        let rate_limited = collapse_source_failure(
+            Source::SemanticScholar,
+            &[
+                "Semantic Scholar HTTP 429 setelah 4 percobaan".to_string(),
+                "Semantic Scholar HTTP 429 setelah 4 percobaan".to_string(),
+                "Semantic Scholar HTTP 429 setelah 4 percobaan".to_string(),
+            ],
+        );
+        assert_eq!(
+            rate_limited,
+            "Semantic Scholar: dibatasi (429), 3 query dilewati"
+        );
+        let network = collapse_source_failure(
+            Source::Arxiv,
+            &[
+                "arXiv gagal dihubungi: error sending request".to_string(),
+                "arXiv gagal dihubungi: error sending request".to_string(),
+            ],
+        );
+        assert_eq!(network, "arXiv: gagal dihubungi, 2 query dilewati");
+    }
+
     #[tokio::test]
     async fn rank_by_embedding_orders_by_cosine_and_exposes_similarity() {
         let server = MockServer::start().await;
@@ -746,8 +882,18 @@ mod tests {
             result
                 .warnings
                 .iter()
-                .any(|warning| warning.contains("gagal untuk query")),
+                .any(|warning| warning.contains("query dilewati")),
             "sumber yang gagal harus menjadi peringatan, bukan kegagalan: {:?}",
+            result.warnings
+        );
+        let pubmed_warnings = result
+            .warnings
+            .iter()
+            .filter(|warning| warning.contains("PubMed"))
+            .count();
+        assert_eq!(
+            pubmed_warnings, 1,
+            "error berulang dari satu sumber harus diringkas menjadi satu baris: {:?}",
             result.warnings
         );
         assert!(
