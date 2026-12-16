@@ -23,6 +23,7 @@ pub struct Config {
     pub europe_pmc_base_url: String,
     pub doaj_base_url: String,
     pub data_dir: String,
+    pub workspace_root: String,
     pub python_bin: String,
     pub bind_addr: String,
 }
@@ -70,6 +71,14 @@ impl Config {
             europe_pmc_base_url: get("EUROPE_PMC_BASE_URL", "https://www.ebi.ac.uk"),
             doaj_base_url: get("DOAJ_BASE_URL", "https://doaj.org"),
             data_dir: get("DATA_DIR", "data"),
+            workspace_root: lookup("CITESEEK_WORKSPACE_ROOT")
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| {
+                    crate::workspace::default_workspace_root()
+                        .to_string_lossy()
+                        .to_string()
+                }),
             python_bin: get("PYTHON_BIN", "python3"),
             bind_addr: get("BIND_ADDR", "127.0.0.1:8787"),
         }

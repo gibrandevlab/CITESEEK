@@ -97,6 +97,8 @@ fn normalize_paper(item: S2Paper) -> Paper {
         is_preprint: false,
         abstract_only: false,
         file_hash: None,
+        pdf_rel_path: None,
+        language: None,
     }
 }
 

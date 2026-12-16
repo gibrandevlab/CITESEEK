@@ -69,6 +69,10 @@ pub struct Paper {
     #[serde(default)]
     pub abstract_only: bool,
     pub file_hash: Option<String>,
+    #[serde(default)]
+    pub pdf_rel_path: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 impl Paper {

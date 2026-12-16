@@ -16,6 +16,7 @@ use crate::history;
 use crate::models::Paper;
 use crate::search::{SearchRequest, run_search_job};
 use crate::store;
+use crate::workspace;
 
 pub async fn start_search(
     State(state): State<AppState>,
@@ -55,6 +56,34 @@ pub async fn get_job(
         "result": result,
         "created_at": job.created_at,
         "updated_at": job.updated_at,
+    })))
+}
+
+pub async fn get_workspace_settings(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, AppError> {
+    let root = workspace::current_root(
+        &state.db,
+        std::path::Path::new(&state.config.workspace_root),
+    )
+    .await?;
+    Ok(Json(json!({
+        "workspace_root": root.to_string_lossy(),
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WorkspaceSettingsRequest {
+    pub workspace_root: String,
+}
+
+pub async fn update_workspace_settings(
+    State(state): State<AppState>,
+    Json(request): Json<WorkspaceSettingsRequest>,
+) -> Result<Json<Value>, AppError> {
+    let root = workspace::save_root(&state.db, &request.workspace_root).await?;
+    Ok(Json(json!({
+        "workspace_root": root.to_string_lossy(),
     })))
 }
 
@@ -296,14 +325,28 @@ pub async fn get_paper_pdf(
             "paper ini hanya memiliki abstrak; PDF tidak tersedia".to_string(),
         ));
     }
-    let hash = paper
-        .file_hash
+    let path = if let Some(relative) = paper
+        .pdf_rel_path
         .as_deref()
-        .filter(|hash| is_safe_file_hash(hash))
-        .ok_or_else(|| AppError::NotFound("PDF paper ini tidak tersimpan".to_string()))?;
-    let path = std::path::Path::new(&state.config.data_dir)
-        .join("pdfs")
-        .join(format!("{hash}.pdf"));
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let root = workspace::current_root(
+            &state.db,
+            std::path::Path::new(&state.config.workspace_root),
+        )
+        .await?;
+        workspace::resolve_relative(&root, relative)?
+    } else {
+        let hash = paper
+            .file_hash
+            .as_deref()
+            .filter(|hash| is_safe_file_hash(hash))
+            .ok_or_else(|| AppError::NotFound("PDF paper ini tidak tersimpan".to_string()))?;
+        std::path::Path::new(&state.config.data_dir)
+            .join("pdfs")
+            .join(format!("{hash}.pdf"))
+    };
     let bytes = match tokio::fs::read(&path).await {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {

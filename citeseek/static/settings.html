@@ -382,10 +382,23 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
       <p>Tambahkan minimal satu provider aktif pada tab <b>Model LLM</b> dan <b>Model Embedding</b>. Untuk Ollama lokal, API Key boleh dikosongkan.</p>
     </aside>
 
+    <section class="surface-box" aria-label="Folder workspace">
+      <div>
+        <strong>Folder workspace</strong>
+        <p class="muted" style="margin: 2px 0 0;">Lokasi folder PDF koleksi. Database CiteSeek tetap berada di <code>DATA_DIR</code>.</p>
+      </div>
+      <div class="row" style="width: 100%;">
+        <input id="workspace-root" type="text" aria-label="Path folder workspace" style="flex: 1; min-width: 220px;">
+        <button id="save-workspace" class="secondary" type="button">Simpan</button>
+      </div>
+      <p id="workspace-status" class="muted" role="status" style="width: 100%; margin: 0;"></p>
+    </section>
+
     <div class="tabs" role="tablist" aria-label="Jenis model">
       <button type="button" role="tab" id="llm-tab" aria-selected="true" data-role="llm">Model LLM (Analisis &amp; Sitasi)</button>
       <button type="button" role="tab" id="embedding-tab" aria-selected="false" data-role="embedding">Model Embedding (Pencarian)</button>
     </div>
+    <p class="muted">Pencarian lintas bahasa (EN + ID) membutuhkan model embedding multibahasa; pilih model yang didukung provider Anda.</p>
 
     <section>
       <h2 id="form-title">Tambah provider LLM</h2>
@@ -644,6 +657,26 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
         form.reset();
         await loadRole(activeRole);
       } catch (error) { errorEl.textContent = error.message; }
+    });
+
+    const workspaceInput = document.getElementById("workspace-root");
+    const workspaceStatus = document.getElementById("workspace-status");
+    const saveWorkspace = document.getElementById("save-workspace");
+    request("/api/settings/workspace")
+      .then(data => { workspaceInput.value = data.workspace_root || ""; })
+      .catch(error => { workspaceStatus.textContent = error.message; });
+    saveWorkspace.addEventListener("click", async () => {
+      workspaceStatus.textContent = "";
+      try {
+        const data = await request("/api/settings/workspace", {
+          method: "PUT",
+          body: JSON.stringify({ workspace_root: workspaceInput.value })
+        });
+        workspaceInput.value = data.workspace_root || workspaceInput.value;
+        workspaceStatus.textContent = "Folder workspace tersimpan.";
+      } catch (error) {
+        workspaceStatus.textContent = error.message;
+      }
     });
 
     loadRole(activeRole).catch(error => { errorEl.textContent = error.message; });

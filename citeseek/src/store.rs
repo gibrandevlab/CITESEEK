@@ -40,13 +40,16 @@ pub(crate) fn paper_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Paper, App
         is_preprint: row.try_get::<bool, _>("is_preprint")?,
         abstract_only: row.try_get::<bool, _>("abstract_only")?,
         file_hash: row.try_get("file_hash")?,
+        pdf_rel_path: row.try_get("pdf_rel_path")?,
+        language: row.try_get("language")?,
     })
 }
 
 pub async fn get_paper(pool: &SqlitePool, paper_id: &str) -> Result<Option<Paper>, AppError> {
     let row = sqlx::query(
         "SELECT id, title, authors, journal, year, doi, abstract, pdf_url, url, source, \
-         cited_by_count, is_preprint, abstract_only, file_hash FROM papers WHERE id = ?",
+         cited_by_count, is_preprint, abstract_only, file_hash, pdf_rel_path, language \
+         FROM papers WHERE id = ?",
     )
     .bind(paper_id)
     .fetch_optional(pool)
@@ -79,14 +82,16 @@ pub async fn upsert_paper(pool: &SqlitePool, paper: &Paper) -> Result<(), AppErr
     let cited = paper.cited_by_count.map(i64::from);
     sqlx::query(
         "INSERT INTO papers (id, title, authors, journal, year, doi, abstract, pdf_url, url, \
-         source, cited_by_count, is_preprint, abstract_only, file_hash) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         source, cited_by_count, is_preprint, abstract_only, file_hash, pdf_rel_path, language) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET title = excluded.title, authors = excluded.authors, \
          journal = excluded.journal, year = excluded.year, doi = excluded.doi, \
          abstract = excluded.abstract, pdf_url = excluded.pdf_url, url = excluded.url, \
          source = excluded.source, cited_by_count = excluded.cited_by_count, \
          is_preprint = excluded.is_preprint, abstract_only = excluded.abstract_only, \
-         file_hash = excluded.file_hash",
+         file_hash = excluded.file_hash, \
+         pdf_rel_path = COALESCE(excluded.pdf_rel_path, papers.pdf_rel_path), \
+         language = COALESCE(excluded.language, papers.language)",
     )
     .bind(id)
     .bind(&paper.title)
@@ -102,6 +107,8 @@ pub async fn upsert_paper(pool: &SqlitePool, paper: &Paper) -> Result<(), AppErr
     .bind(paper.is_preprint)
     .bind(paper.abstract_only)
     .bind(&paper.file_hash)
+    .bind(&paper.pdf_rel_path)
+    .bind(&paper.language)
     .execute(pool)
     .await?;
     Ok(())

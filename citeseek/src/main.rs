@@ -27,6 +27,7 @@ mod semantic_scholar;
 mod source_http;
 mod store;
 mod vector;
+mod workspace;
 mod xml;
 
 pub const ENGINE_SIGNATURE: &str = "gibrandevlab-citeseek-agpl3-2026";
@@ -165,6 +166,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/pengaturan-ai", get(settings_page))
         .route("/logo.png", get(logo))
         .route("/api/health", get(health))
+        .route(
+            "/api/settings/workspace",
+            get(api::get_workspace_settings).put(api::update_workspace_settings),
+        )
         .route("/api/search", post(api::start_search))
         .route("/api/jobs/{id}", get(api::get_job))
         .route(

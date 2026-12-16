@@ -85,6 +85,8 @@ fn normalize_entry(entry: &XmlNode) -> Paper {
         is_preprint: true,
         abstract_only: false,
         file_hash: None,
+        pdf_rel_path: None,
+        language: None,
     }
 }
 
