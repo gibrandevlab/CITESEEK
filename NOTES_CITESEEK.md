@@ -974,3 +974,114 @@ Base sama seperti sekarang; semua JSON UTF-8.
 - Serialisasi `Paper.source` memakai serde yang sudah ada (`OpenAlex` -> `"open_alex"`), bukan
   `Source::as_str()` (`"openalex"`), karena snapshot memakai `Paper` apa adanya.
 - Tidak ada crate atau feature Axum baru; SSE diimplementasikan manual dengan `Body::from_stream`.
+
+## Session 9 result
+
+### Inspeksi (sebelum perubahan)
+
+- `static/index.html` dan `static/chat.html` memakai salinan CSS `tokens.css` secara inline;
+  halaman di-embed dengan `include_str!` (`main.rs`), sedangkan aset dilayani lewat route
+  `/static/{*path}` (`static_files.rs`; root `CARGO_MANIFEST_DIR/static` atau
+  `CITESEEK_STATIC_DIR`). `tokens.css` dan `static/assets/*` tidak di-embed.
+- Pencarian lama: `POST /api/search` + polling `/api/jobs/{id}`, render kartu di
+  `renderPapers`. Chat lama: `POST /api/chat` + polling; viewer PDF chat memakai
+  `#quote-panel` + iframe sendiri.
+- Kontrak API yang dipakai hanya Session 8: SSE `POST /api/search/stream`, `GET
+  /api/sessions[?kind=&limit=]`, `GET/DELETE/PATCH /api/sessions/{id}`, dan bentuk snapshot
+  `results` search/chat.
+
+### Done
+
+- Aset shared baru (vanilla, tanpa dependency): `static/assets/citeseek-shell.css` dan
+  `static/assets/citeseek-shell.js`, dipakai kedua halaman lewat route `/static/assets/...`.
+  Modul berisi sidebar sesi kiri (daftar sesi mixed terbaru dulu, ikon per kind, filter
+  Semua/Cari/Chat, judul truncate, waktu relatif, menu "..." + Hapus, "Sesi baru", toggle
+  collapse tersimpan di localStorage dalam try/catch, drawer + FAB di layar <1200px, active
+  highlight), sidebar Sumber kanan (judul single-line + persen; klik scroll ke kartu
+  `cs-card-*`, center, flash ~1.5s, active), dan viewer PDF tunggal.
+- `chat.html` memakai ulang shell untuk memuat sesi chat (pesan, ranked, sources,
+  `pdf_targets`) dan membuka PDF lewat viewer shared; `#quote-panel` lama dihapus.
+- `index.html` kini mengonsumsi SSE `POST /api/search/stream` via `fetch` +
+  `ReadableStream` + parser blok `event:`/`data:`: `started` -> kartu progresif tanpa skor
+  ("menghitung...") + item sidebar dengan persen placeholder, `source_done`/`source_failed`
+  -> tambah kartu/item + warning terkolaps + skeleton berkurang, `scoring` -> label
+  "Menghitung kemiripan", `final` -> isi skor/persen, reorder kartu + sidebar dengan FLIP
+  (menghormati `prefers-reduced-motion`), label "Menyusun peringkat", simpan `?s=<id>`.
+  Error event, abort/cancel, `pagehide`, dan error fetch menutup loading tanpa spinner macet.
+- Deep link `/?s=<id>` dan `/chat?s=<id>` membuka snapshot lewat `GET /api/sessions/{id}`
+  tanpa menjalankan ulang search/chat; sesi jenis lain dialihkan ke halaman yang benar.
+  Modal simpan ke koleksi tetap dipakai oleh kartu hasil maupun snapshot search.
+- Viewer PDF: satu panel shared per halaman, iframe dipakai ulang (ganti `src`) selama panel
+  terbuka, iframe dihapus saat ditutup (X, Esc, backdrop), z-index di atas sidebar/kartu.
+  Wide: split panel kanan, sidebar Sumber otomatis ditutup dan dipulihkan setelahnya.
+  Narrow: full-screen. Ganti sesi/koleksi/chat baru menutup viewer lebih dulu.
+- `citeseek/src/static_files.rs`: `embedded_asset` meng-embed kedua aset shell dengan
+  `include_str!` dan melayannya dari handler `/static/{*path}` agar tetap terjangkau pada
+  binary release tanpa folder `static/`; test unit `shell_assets_are_embedded` ditambahkan.
+
+### Verification (real output)
+
+- `cargo check`: `Finished \`dev\` profile [unoptimized + debuginfo] target(s) in 1.55s`.
+- `cargo test`: `test result: ok. 135 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;
+  finished in 1.10s`.
+- `node --check` untuk `citeseek-shell.js` serta script inline `index.html`/`chat.html`:
+  semuanya lolos (hanya pemeriksaan sintaks, bukan eksekusi browser).
+
+### Not done / gaps
+
+- Tidak ada verifikasi browser manual; perilaku runtime hanya diverifikasi dengan membaca
+  jalur kode + `node --check`. Tidak ada test JS otomatis (sesuai aturan, tanpa framework).
+- **NOT FOUND:** `session_id` pada respons `POST /api/chat` atau hasil job chat. Untuk chat
+  live, sidebar di-highlight dengan heuristik: setelah `shell.sessions.refresh()`, pilih sesi
+  chat terbaru dengan `question` sama persis; jika tidak ketemu, tidak ada highlight.
+- **NOT FOUND:** event progresif untuk chat. Loading sidebar chat memakai pesan
+  `job.message` yang ada: `mencari kutipan` -> "Mengambil sumber...", `menyusun jawaban` ->
+  "Menyusun peringkat".
+- Sesi lama dengan `results_json = NULL`: search hanya menampilkan pemberitahuan snapshot
+  tidak tersedia; chat memulihkan dari `question`/`answer`/`sources` top-level (tanpa kartu
+  ranked).
+- Kartu search belum punya aksi buka PDF, jadi viewer baru dipakai di chat; modul viewer
+  tetap di-mount di kedua halaman.
+- CSS `#quote-panel` lama di `chat.html` masih ada (tidak dipakai); markup `#quote-panel`
+  sudah dihapus.
+- Aset statis lain (mis. `pdfjs/`) tetap berbasis filesystem seperti sebelumnya; binary
+  release tanpa folder `static/` masih tidak bisa memuat pdf.js. Hanya dua aset shell baru
+  yang di-embed.
+- `cargo fmt -- --check` masih melaporkan diff format lama di beberapa file (bukan dari
+  perubahan sesi ini); tidak diformat ulang agar diff tetap minimal.
+
+### Assumptions
+
+- State collapse sidebar disimpan untuk layar wide; pada layar narrow drawer dimulai
+  tertutup dan state buka drawer tidak dipersist (FAB disediakan untuk membuka).
+- Kartu dan item sidebar memakai key stabil dari `paperKey` (`id` -> `doi` -> judul
+  ternormalisasi) untuk search; untuk chat dari `paper_id + chunk_index + page`.
+- Highlight item Sumber melakukan scroll ke elemen ber-id `cs-card-*` (search) atau
+  `chat-*` (chat); ID tersebut dibuat oleh helper `CiteSeekShell.domId`.
+- Viewer wide dianggap non-modal (tidak ada backdrop) dan memberi ruang kanan pada body;
+  backdrop hanya tampil di layar <1200px.
+
+### Manual checklist
+
+1. Buka `/` lebar >=1200px: sidebar kiri "Sesi" dan kanan "Sumber" tampil; toggle
+   collapse/expand; reload tetap mengingat state.
+2. Jalankan pencarian: kartu bertambah progresif tanpa skor, sidebar kanan menampilkan
+   spinner + skeleton + label "Mencari di 7 sumber (x/7 selesai)"; saat `scoring` label
+   "Menghitung kemiripan"; saat `final` skor terisi, urutan kartu/item berubah halus, label
+   "Menyusun peringkat"; tidak ada reorder sebelum `final`.
+3. Klik item di sidebar Sumber: halaman smooth-scroll ke kartu yang cocok, kartu di tengah,
+   flash ~1.5s, item aktif.
+4. Coba filter Semua/Cari/Chat, menu "..." -> Hapus, dan tombol "Sesi baru".
+5. Reload `/?s=<id>`: snapshot search tampil tanpa request search baru; "Simpan ke Koleksi"
+   masih membuka modal dan menyimpan. Buka sesi chat dari halaman search: pindah ke
+   `/chat?s=<id>`.
+6. Chat: kirim pesan, sidebar Sumber menampilkan loading (retrieving -> ranking) lalu
+   ranked sources; tombol "Open in PDF (Page X)" membuka panel kanan, membuka item lain
+   tidak menumpuk iframe, X/Esc/klik backdrop menutup dan iframe hilang; sidebar Sumber
+   yang tadinya terbuka kembali setelah viewer ditutup.
+7. Chat: klik sesi chat di sidebar kiri; pesan, ranked cards, dan tombol PDF bekerja; ganti
+   koleksi menutup viewer dan mereset percakapan.
+8. Layar <1200px: sidebar menjadi drawer, FAB kiri/kanan membuka drawer, Esc menutup
+   drawer/viewer, viewer full-screen.
+9. Ganti tema terang/gelap: warna sidebar, skeleton, viewer, dan badge mengikuti token.
+10. Buka DevTools console: pastikan tidak ada error selama langkah 1-9.
