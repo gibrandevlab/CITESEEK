@@ -1,10 +1,7 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
-use std::str::FromStr;
-
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use serde_json::{Value, json};
-use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -64,35 +61,14 @@ impl Respond for E2eEmbedResponder {
     }
 }
 
-async fn test_pool() -> Option<sqlx::MySqlPool> {
-    let read = |key: &str| {
-        std::env::var(key)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    };
-    let url = read("DATABASE_URL").or_else(|| {
-        dotenvy::dotenv().ok();
-        read("DATABASE_URL")
-    })?;
-    let options = MySqlConnectOptions::from_str(&url)
-        .ok()?
-        .database("citeseek_test");
-    let pool = MySqlPoolOptions::new()
-        .max_connections(5)
-        .connect_with(options)
-        .await
-        .ok()?;
-    for statement in crate::db::SCHEMA {
-        sqlx::raw_sql(*statement).execute(&pool).await.ok()?;
-    }
-    Some(pool)
+async fn test_pool() -> Option<sqlx::SqlitePool> {
+    crate::db::test_pool().await.ok()
 }
 
 #[tokio::test]
 async fn mocked_end_to_end_search_save_upload_chat_and_quote() {
     let Some(pool) = test_pool().await else {
-        eprintln!("tes end-to-end dilewati: DATABASE_URL belum diisi");
+        eprintln!("tes end-to-end dilewati: gagal membuat database SQLite");
         return;
     };
     let server = MockServer::start().await;

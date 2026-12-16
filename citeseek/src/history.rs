@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
-use sqlx::{MySqlPool, Row};
+use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
 
 use crate::answer::SourceGroup;
@@ -63,7 +63,7 @@ pub struct NewHistory {
     pub paper_ids: Vec<String>,
 }
 
-pub async fn save_history(pool: &MySqlPool, entry: NewHistory) -> Result<String, AppError> {
+pub async fn save_history(pool: &SqlitePool, entry: NewHistory) -> Result<String, AppError> {
     let id = Uuid::new_v4().to_string();
     let sources_json = serde_json::to_string(&entry.sources)?;
     let paper_ids_json = paper_ids_json(&entry.paper_ids);
@@ -87,7 +87,7 @@ pub async fn save_history(pool: &MySqlPool, entry: NewHistory) -> Result<String,
     Ok(id)
 }
 
-fn history_from_row(row: &sqlx::mysql::MySqlRow) -> Result<HistoryEntry, AppError> {
+fn history_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<HistoryEntry, AppError> {
     Ok(HistoryEntry {
         id: row.try_get("id")?,
         collection_id: row.try_get("collection_id")?,
@@ -106,13 +106,13 @@ fn history_from_row(row: &sqlx::mysql::MySqlRow) -> Result<HistoryEntry, AppErro
 /// List history newest first. `collection_id` restricts to chat history of that
 /// collection; `kind` optionally restricts to `search` or `chat`.
 pub async fn list_history(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     collection_id: Option<&str>,
     kind: Option<&str>,
 ) -> Result<Vec<HistoryEntry>, AppError> {
     let columns = "id, collection_id, kind, question, answer, sources_json, \
          filters_json, llm_model, embed_model, paper_ids_json, \
-         DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s') AS created_at";
+         strftime('%Y-%m-%dT%H:%M:%S', created_at) AS created_at";
     let rows = match (collection_id, kind) {
         (Some(collection_id), Some(kind)) => {
             let query = format!(
@@ -167,7 +167,7 @@ pub struct ReuseKey<'a> {
 }
 
 pub async fn find_reusable(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     key: &ReuseKey<'_>,
 ) -> Result<Option<HistoryEntry>, AppError> {
     let candidates = list_history(pool, key.collection_id, Some(key.kind)).await?;
@@ -275,37 +275,14 @@ mod tests {
         assert_eq!(parsed[0].citations[0].page, Some(2));
     }
 
-    async fn test_pool() -> Option<MySqlPool> {
-        use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
-        use std::str::FromStr;
-        let read = |key: &str| {
-            std::env::var(key)
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-        };
-        let url = read("DATABASE_URL").or_else(|| {
-            dotenvy::dotenv().ok();
-            read("DATABASE_URL")
-        })?;
-        let options = MySqlConnectOptions::from_str(&url)
-            .ok()?
-            .database("citeseek_test");
-        let pool = MySqlPoolOptions::new()
-            .max_connections(5)
-            .connect_with(options)
-            .await
-            .ok()?;
-        for statement in crate::db::SCHEMA {
-            sqlx::raw_sql(*statement).execute(&pool).await.ok()?;
-        }
-        Some(pool)
+    async fn test_pool() -> Option<SqlitePool> {
+        crate::db::test_pool().await.ok()
     }
 
     #[tokio::test]
     async fn history_round_trip_and_reuse_lookup() {
         let Some(pool) = test_pool().await else {
-            eprintln!("tes riwayat dilewati: DATABASE_URL belum diisi");
+            eprintln!("tes riwayat dilewati: gagal membuat database SQLite");
             return;
         };
         let suffix = Uuid::new_v4().simple().to_string();

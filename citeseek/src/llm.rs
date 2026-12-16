@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
+use sqlx::SqlitePool;
 use tokio::sync::Semaphore;
 
 use crate::config::Config;
@@ -89,6 +90,7 @@ pub struct LlmClient {
     next_key: Arc<AtomicUsize>,
     model: String,
     semaphore: Arc<Semaphore>,
+    db: Option<SqlitePool>,
 }
 
 impl LlmClient {
@@ -124,7 +126,13 @@ impl LlmClient {
             next_key: Arc::new(AtomicUsize::new(0)),
             model: model.into(),
             semaphore: Arc::new(Semaphore::new(MAX_LLM_CONCURRENCY)),
+            db: None,
         })
+    }
+
+    pub fn with_db_pool(mut self, pool: SqlitePool) -> Self {
+        self.db = Some(pool);
+        self
     }
 
     pub fn from_config(config: &Config) -> Result<Self, AppError> {
@@ -141,54 +149,95 @@ impl LlmClient {
             .acquire()
             .await
             .map_err(|err| AppError::Internal(format!("semaphore LLM tertutup: {err}")))?;
-        let request = ChatRequest {
-            model: &self.model,
-            messages,
-            temperature: 0,
-        };
-        let url = format!("{}/chat/completions", self.base_url);
-        let mut builder = self.http.post(&url).json(&request);
-        if let Some(key) = self.next_api_key() {
-            builder = builder.bearer_auth(key);
+        let candidates = self.request_candidates().await?;
+        let mut last_error = "tidak ada provider LLM yang aktif".to_string();
+        for candidate in candidates {
+            let request = ChatRequest {
+                model: &candidate.model_name,
+                messages,
+                temperature: 0,
+            };
+            let url = format!(
+                "{}/chat/completions",
+                candidate.base_url.trim_end_matches('/')
+            );
+            let mut builder = self.http.post(&url).json(&request);
+            if !candidate.api_key.is_empty() {
+                builder = builder.bearer_auth(&candidate.api_key);
+            }
+            let response = builder.send().await;
+            if let Some(pool) = &self.db {
+                crate::ai::mark_key_used(pool, &candidate).await?;
+            }
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    last_error = format!(
+                        "provider {} gagal dihubungi: {error}",
+                        candidate.provider_name
+                    );
+                    continue;
+                }
+            };
+            let status = response.status();
+            if !status.is_success() {
+                let body = response.text().await.unwrap_or_default();
+                last_error = format!(
+                    "provider {} HTTP {status}: {}",
+                    candidate.provider_name,
+                    truncate_chars(&body, 300)
+                );
+                continue;
+            }
+            let parsed = match response.json::<ChatResponse>().await {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    last_error = format!("respons provider LLM bukan JSON valid: {error}");
+                    continue;
+                }
+            };
+            let content = parsed
+                .choices
+                .into_iter()
+                .next()
+                .and_then(|choice| choice.message.content)
+                .unwrap_or_default();
+            let content = content.trim().to_string();
+            if !content.is_empty() {
+                drop(permit);
+                return Ok(content);
+            }
+            last_error = "LLM mengembalikan konten kosong".to_string();
         }
-        let response = builder
-            .send()
-            .await
-            .map_err(|err| AppError::External(format!("LLM gagal dihubungi: {err}")))?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(AppError::External(format!(
-                "LLM HTTP {status}: {}",
-                truncate_chars(&body, 300)
-            )));
-        }
-        let parsed = response
-            .json::<ChatResponse>()
-            .await
-            .map_err(|err| AppError::InvalidResponse(format!("LLM JSON respons: {err}")))?;
-        drop(permit);
-        let content = parsed
-            .choices
-            .into_iter()
-            .next()
-            .and_then(|choice| choice.message.content)
-            .unwrap_or_default();
-        let content = content.trim().to_string();
-        if content.is_empty() {
-            return Err(AppError::InvalidResponse(
-                "LLM mengembalikan konten kosong".to_string(),
-            ));
-        }
-        Ok(content)
+        Err(AppError::External(last_error))
     }
 
-    fn next_api_key(&self) -> Option<String> {
-        if self.api_keys.is_empty() {
-            return None;
+    async fn request_candidates(&self) -> Result<Vec<crate::ai::ProviderCredential>, AppError> {
+        if let Some(pool) = &self.db {
+            let candidates = crate::ai::claim_credentials(pool, "llm").await?;
+            if !candidates.is_empty() {
+                return Ok(candidates);
+            }
         }
-        let index = self.next_key.fetch_add(1, AtomicOrdering::Relaxed) % self.api_keys.len();
-        Some(self.api_keys[index].clone())
+        let mut keys = Vec::new();
+        if self.api_keys.is_empty() {
+            keys.push(String::new());
+        } else {
+            let first = self.next_key.fetch_add(1, AtomicOrdering::Relaxed) % self.api_keys.len();
+            keys.extend((0..self.api_keys.len()).map(|offset| {
+                self.api_keys[(first + offset) % self.api_keys.len()].clone()
+            }));
+        }
+        Ok(keys
+            .into_iter()
+            .map(|api_key| crate::ai::ProviderCredential {
+                key_id: None,
+                provider_name: "fallback .env".to_string(),
+                base_url: self.base_url.clone(),
+                model_name: self.model.clone(),
+                api_key,
+            })
+            .collect())
     }
 
     async fn chat_json_with_repair(&self, messages: &[ChatMessage]) -> Result<Value, AppError> {

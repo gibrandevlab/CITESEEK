@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
-use sqlx::{MySqlPool, Row};
+use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
 
 use crate::errors::AppError;
@@ -20,7 +20,7 @@ pub struct StoredChunk {
     pub vector: Vec<f32>,
 }
 
-pub(crate) fn paper_from_row(row: &sqlx::mysql::MySqlRow) -> Result<Paper, AppError> {
+pub(crate) fn paper_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Paper, AppError> {
     let authors_raw: String = row.try_get("authors")?;
     let authors: Vec<String> = serde_json::from_str(&authors_raw).unwrap_or_default();
     let source_raw: String = row.try_get("source")?;
@@ -43,7 +43,7 @@ pub(crate) fn paper_from_row(row: &sqlx::mysql::MySqlRow) -> Result<Paper, AppEr
     })
 }
 
-pub async fn get_paper(pool: &MySqlPool, paper_id: &str) -> Result<Option<Paper>, AppError> {
+pub async fn get_paper(pool: &SqlitePool, paper_id: &str) -> Result<Option<Paper>, AppError> {
     let row = sqlx::query(
         "SELECT id, title, authors, journal, year, doi, abstract, pdf_url, url, source, \
          cited_by_count, is_preprint, abstract_only, file_hash FROM papers WHERE id = ?",
@@ -59,7 +59,7 @@ pub async fn get_paper(pool: &MySqlPool, paper_id: &str) -> Result<Option<Paper>
 
 /// Find the local id of a paper already stored with this normalized DOI.
 pub async fn find_paper_id_by_doi(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     doi: &str,
 ) -> Result<Option<String>, AppError> {
     let id: Option<String> =
@@ -70,7 +70,7 @@ pub async fn find_paper_id_by_doi(
     Ok(id)
 }
 
-pub async fn upsert_paper(pool: &MySqlPool, paper: &Paper) -> Result<(), AppError> {
+pub async fn upsert_paper(pool: &SqlitePool, paper: &Paper) -> Result<(), AppError> {
     let id = paper
         .id
         .as_deref()
@@ -80,12 +80,13 @@ pub async fn upsert_paper(pool: &MySqlPool, paper: &Paper) -> Result<(), AppErro
     sqlx::query(
         "INSERT INTO papers (id, title, authors, journal, year, doi, abstract, pdf_url, url, \
          source, cited_by_count, is_preprint, abstract_only, file_hash) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) AS new \
-         ON DUPLICATE KEY UPDATE title = new.title, authors = new.authors, \
-         journal = new.journal, year = new.year, doi = new.doi, abstract = new.abstract, \
-         pdf_url = new.pdf_url, url = new.url, source = new.source, \
-         cited_by_count = new.cited_by_count, is_preprint = new.is_preprint, \
-         abstract_only = new.abstract_only, file_hash = new.file_hash",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(id) DO UPDATE SET title = excluded.title, authors = excluded.authors, \
+         journal = excluded.journal, year = excluded.year, doi = excluded.doi, \
+         abstract = excluded.abstract, pdf_url = excluded.pdf_url, url = excluded.url, \
+         source = excluded.source, cited_by_count = excluded.cited_by_count, \
+         is_preprint = excluded.is_preprint, abstract_only = excluded.abstract_only, \
+         file_hash = excluded.file_hash",
     )
     .bind(id)
     .bind(&paper.title)
@@ -108,12 +109,12 @@ pub async fn upsert_paper(pool: &MySqlPool, paper: &Paper) -> Result<(), AppErro
 
 /// Whether this paper already has chunks embedded with the current model.
 pub async fn paper_ingested(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     paper_id: &str,
     model: &str,
 ) -> Result<bool, AppError> {
     let count: i64 = sqlx::query_scalar(
-        "SELECT CAST(COUNT(*) AS SIGNED) FROM chunks c \
+        "SELECT COUNT(*) FROM chunks c \
          JOIN embeddings e ON e.chunk_id = c.id \
          WHERE c.paper_id = ? AND e.model = ?",
     )
@@ -128,7 +129,7 @@ pub async fn paper_ingested(
 /// a second paper pointing at the same PDF never triggers another embedding
 /// request for that file.
 pub async fn load_file_vectors(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     file_hash: &str,
     model: &str,
 ) -> Result<Vec<(i64, Vec<f32>)>, AppError> {
@@ -152,7 +153,7 @@ pub async fn load_file_vectors(
 
 /// Replace a paper's chunks and embeddings in one short database transaction.
 pub async fn save_paper_chunks(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     paper: &Paper,
     file_hash: &str,
     model: &str,
@@ -188,7 +189,7 @@ pub async fn save_paper_chunks(
         .bind(chunk.is_abstract)
         .execute(&mut *tx)
         .await?;
-        let chunk_id = result.last_insert_id() as i64;
+        let chunk_id = result.last_insert_rowid();
         let encoded = encode_vector(vector);
         sqlx::query(
             "INSERT INTO embeddings (file_hash, model, chunk_id, vector) VALUES (?, ?, ?, ?)",
@@ -206,7 +207,7 @@ pub async fn save_paper_chunks(
 
 /// Load chunks and their vectors for the selected papers only.
 pub async fn load_chunks_with_vectors(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     paper_ids: &[String],
     model: &str,
 ) -> Result<Vec<StoredChunk>, AppError> {
@@ -239,7 +240,7 @@ pub async fn load_chunks_with_vectors(
     Ok(stored)
 }
 
-pub async fn create_job(pool: &MySqlPool, kind: &str) -> Result<String, AppError> {
+pub async fn create_job(pool: &SqlitePool, kind: &str) -> Result<String, AppError> {
     let id = Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO jobs (id, kind, status, message) VALUES (?, ?, 'queued', 'menunggu')",
@@ -252,7 +253,7 @@ pub async fn create_job(pool: &MySqlPool, kind: &str) -> Result<String, AppError
 }
 
 pub async fn update_job(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     id: &str,
     status: JobStatus,
     message: &str,
@@ -267,7 +268,7 @@ pub async fn update_job(
 }
 
 pub async fn fail_job(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     id: &str,
     message: &str,
     error: &str,
@@ -282,7 +283,7 @@ pub async fn fail_job(
 }
 
 pub async fn finish_job(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     id: &str,
     message: &str,
     result_json: &str,
@@ -298,11 +299,11 @@ pub async fn finish_job(
     Ok(())
 }
 
-pub async fn get_job(pool: &MySqlPool, id: &str) -> Result<Option<Job>, AppError> {
+pub async fn get_job(pool: &SqlitePool, id: &str) -> Result<Option<Job>, AppError> {
     let row = sqlx::query(
         "SELECT id, kind, status, message, error, result_json, \
-         DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s') AS created_at, \
-         DATE_FORMAT(updated_at, '%Y-%m-%dT%H:%i:%s') AS updated_at \
+         strftime('%Y-%m-%dT%H:%M:%S', created_at) AS created_at, \
+         strftime('%Y-%m-%dT%H:%M:%S', updated_at) AS updated_at \
          FROM jobs WHERE id = ?",
     )
     .bind(id)

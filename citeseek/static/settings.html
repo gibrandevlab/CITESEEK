@@ -1,0 +1,652 @@
+<!-- Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0 -->
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="generator" content="CiteSeek by gibrandevlab">
+  <meta name="engine-signature" content="gibrandevlab-citeseek-agpl3-2026">
+  <title>Pengaturan AI — CiteSeek</title>
+  <link rel="icon" type="image/png" href="/logo.png">
+  <script>
+    (() => {
+      const saved = localStorage.getItem("citeseek-theme") || "system";
+      const resolved = saved === "system"
+        ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
+        : saved;
+      document.documentElement.dataset.theme = resolved;
+      document.documentElement.dataset.themeMode = saved;
+    })();
+  </script>
+  <style>
+/* CiteSeek shared tokens + chrome.
+   The backend embeds each HTML page with include_str!, so these rules are also
+   inlined into each page. Keep this file and the inline copies in sync. */
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #17181b;
+  --surface: #202226;
+  --surface-hover: #272a30;
+  --line: #34363b;
+  --text: #e8e8e6;
+  --muted: #9a9ca1;
+  --accent: #2a8c92;
+  --accent-hover: #329ea5;
+  --accent-soft: rgba(42, 140, 146, 0.14);
+  --primary-fg: #0c0d0f;
+  --danger: #c96a6a;
+  --warning: #b99a5b;
+  --shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f7f5;
+  --surface: #ffffff;
+  --surface-hover: #f0f0ed;
+  --line: #e2e2dd;
+  --text: #18181b;
+  --muted: #66686e;
+  --accent: #1f7a80;
+  --accent-hover: #186469;
+  --accent-soft: rgba(31, 122, 128, 0.1);
+  --primary-fg: #ffffff;
+  --danger: #c44545;
+  --warning: #9e7b2f;
+  --shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100dvh;
+  padding-left: 84px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Figtree", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2, h3, strong, b, th { font-weight: 600; }
+h1 { margin: 0; font-size: 1.75rem; letter-spacing: -0.015em; }
+h2 { margin: 1.75rem 0 0.75rem; font-size: 1.05rem; }
+p { margin: 0 0 0.75rem; }
+a { color: var(--accent); text-decoration: none; word-break: break-word; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+button, input, select, textarea { font-family: inherit; font-size: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { opacity: 0.55; cursor: default; }
+code {
+  padding: 2px 6px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 0.84em;
+}
+.muted { color: var(--muted); font-size: 0.86rem; }
+.row { display: flex; flex-wrap: wrap; gap: 0.5rem 0.85rem; align-items: center; }
+
+/* Left nav rail */
+.rail {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: 84px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 16px 8px;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  z-index: 20;
+}
+.rail-brand { display: grid; place-items: center; margin: 0 0 8px; padding: 5px; }
+.rail-brand img { width: 36px; height: 36px; object-fit: contain; }
+.rail-link {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 4px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: center;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.rail-link svg { display: block; width: 20px; height: 20px; flex-shrink: 0; }
+.rail-link:hover { color: var(--text); background: var(--bg); text-decoration: none; }
+.rail-link.active { color: var(--text); background: var(--bg); }
+.rail-link.active svg { color: var(--accent); }
+.rail-link.active::before {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
+}
+.rail-link:focus-visible { outline-offset: -2px; }
+.rail-theme { margin-top: auto; }
+
+@media (max-width: 699px) {
+  body { padding-left: 0; padding-bottom: 72px; }
+  .rail {
+    inset: auto 0 0 0;
+    width: auto;
+    height: 72px;
+    flex-direction: row;
+    align-items: stretch;
+    justify-content: space-between;
+    gap: 2px;
+    padding: 8px 8px;
+    border-right: 0;
+    border-top: 1px solid var(--line);
+  }
+  .rail-brand { flex: 0 0 36px; margin: 0; padding: 2px; }
+  .rail-brand img { width: 28px; height: 28px; }
+  .rail-link { flex: 1; justify-content: center; padding: 6px 2px; font-size: 0.65rem; }
+  .rail-theme { margin-top: 0; }
+  .rail-link.active::before {
+    left: 20%;
+    right: 20%;
+    top: -8px;
+    bottom: auto;
+    width: auto;
+    height: 3px;
+    border-radius: 0 0 2px 2px;
+  }
+}
+
+/* Page shell */
+.page.page-doc {
+  width: min(860px, calc(100% - 48px));
+  min-height: 100dvh;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  padding: 40px 0 64px;
+}
+.page-head { margin-bottom: 1.5rem; }
+.page-head h1 { margin-bottom: 0.3rem; }
+.page-head p { margin: 0; max-width: 68ch; color: var(--muted); font-size: 0.95rem; }
+
+.surface-box, .panel, .provider {
+  padding: 1.1rem 1.2rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.surface-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 1.25rem;
+}
+
+.banner {
+  margin: 0 0 1.25rem;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 12px;
+}
+.banner[hidden] { display: none; }
+.banner p { margin: 0.35rem 0 0; font-size: 0.88rem; color: var(--muted); }
+
+/* Segmented control (Theme) */
+.seg-group {
+  display: inline-flex;
+  padding: 3px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  gap: 2px;
+}
+.seg-btn {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+.seg-btn[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+
+/* Tabs & buttons */
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 1.5rem 0 1rem; }
+.tabs button {
+  padding: 8px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 0.86rem;
+  font-weight: 500;
+}
+.tabs button[aria-selected="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.secondary {
+  padding: 7px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--text);
+  font-size: 0.85rem;
+}
+.secondary:hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+}
+.primary {
+  padding: 9px 15px;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 9px;
+  color: var(--primary-fg);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+.presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 0.85rem; }
+.chip {
+  padding: 5px 11px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.chip:hover { border-color: var(--accent); color: var(--text); background: var(--surface-hover); }
+
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.form-grid label { display: grid; gap: 5px; color: var(--muted); font-size: 0.84rem; }
+input[type="text"], input[type="url"], input:not([type]) {
+  width: 100%;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--text);
+  font-size: 0.88rem;
+}
+input:focus { border-color: var(--accent); outline: none; }
+input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+.form-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
+
+.providers { display: grid; gap: 12px; margin-top: 12px; }
+.provider h3 { margin: 0; font-size: 1.02rem; }
+.provider-head, .provider-actions, .key-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.provider-head { justify-content: space-between; }
+.provider-actions { margin-top: 12px; }
+.key-row { justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--line); margin-top: 8px; }
+.key-row label { display: flex; align-items: center; gap: 8px; font-size: 0.88rem; }
+
+.error {
+  margin: 1rem 0 0;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--danger);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 0.9rem;
+}
+.error:empty { display: none; }
+.empty {
+  padding: 1.5rem;
+  background: var(--surface);
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 0.9rem;
+  text-align: center;
+}
+@media (max-width: 700px) { .form-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <nav class="rail" aria-label="Navigasi utama">
+    <a href="/" class="rail-brand" aria-label="CiteSeek"><img src="/logo.png" alt="CiteSeek"></a>
+    <a href="/" class="rail-link">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><line x1="16.5" y1="16.5" x2="21" y2="21"></line></svg>
+      <span>Cari</span>
+    </a>
+    <a href="/chat" class="rail-link">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+      <span>Chat</span>
+    </a>
+    <a href="/koleksi" class="rail-link">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+      <span>Koleksi</span>
+    </a>
+    <a href="/riwayat" class="rail-link">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15.5 14"></polyline></svg>
+      <span>Riwayat</span>
+    </a>
+    <a href="/pengaturan-ai" class="rail-link active" aria-current="page">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.6 2.77-.08-.02a1.7 1.7 0 0 0-1.8.72l-.04.07h-3.2l-.04-.07a1.7 1.7 0 0 0-1.8-.72l-.08.02-1.6-2.77.06-.06A1.7 1.7 0 0 0 10 15l-.07-.04v-3.2L10 11.7a1.7 1.7 0 0 0-.34-1.88L9.6 9.76l1.6-2.77.08.02a1.7 1.7 0 0 0 1.8-.72l.04-.07h3.2l.04.07a1.7 1.7 0 0 0 1.8.72l.08-.02 1.6 2.77-.06.06A1.7 1.7 0 0 0 19.4 11.7l.07.04v3.2z"></path></svg>
+      <span>Pengaturan AI</span>
+    </a>
+    <button type="button" id="theme-toggle" class="rail-link rail-theme" title="Ganti tampilan (Gelap / Terang / Sistem)">
+      <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"></svg>
+      <span id="theme-label">Sistem</span>
+    </button>
+  </nav>
+  <main class="page page-doc">
+    <header class="page-head">
+      <h1>Pengaturan</h1>
+      <p>Konfigurasi tampilan aplikasi dan endpoint model OpenAI-compatible.</p>
+    </header>
+
+    <section class="surface-box" aria-label="Tampilan">
+      <div>
+        <strong>Tampilan</strong>
+        <p class="muted" style="margin: 2px 0 0;">Sesuaikan tema antarmuka dengan preferensi atau sistem perangkat.</p>
+      </div>
+      <div class="seg-group" role="group" aria-label="Mode tema">
+        <button type="button" class="seg-btn" data-theme-choice="system" aria-pressed="true">Sistem</button>
+        <button type="button" class="seg-btn" data-theme-choice="light" aria-pressed="false">Terang</button>
+        <button type="button" class="seg-btn" data-theme-choice="dark" aria-pressed="false">Gelap</button>
+      </div>
+    </section>
+
+    <aside id="setup-banner" class="banner" hidden>
+      <strong>Konfigurasi awal diperlukan</strong>
+      <p>Tambahkan minimal satu provider aktif pada tab <b>Model LLM</b> dan <b>Model Embedding</b>. Untuk Ollama lokal, API Key boleh dikosongkan.</p>
+    </aside>
+
+    <div class="tabs" role="tablist" aria-label="Jenis model">
+      <button type="button" role="tab" id="llm-tab" aria-selected="true" data-role="llm">Model LLM (Analisis &amp; Sitasi)</button>
+      <button type="button" role="tab" id="embedding-tab" aria-selected="false" data-role="embedding">Model Embedding (Pencarian)</button>
+    </div>
+
+    <section>
+      <h2 id="form-title">Tambah provider LLM</h2>
+      <div class="presets">
+        <span class="muted">Isi cepat:</span>
+        <button type="button" class="chip" data-name="OpenRouter" data-url="https://openrouter.ai/api/v1" data-llm="openai/gpt-4o-mini" data-emb="openai/text-embedding-3-small">OpenRouter</button>
+        <button type="button" class="chip" data-name="OpenAI" data-url="https://api.openai.com/v1" data-llm="gpt-4o-mini" data-emb="text-embedding-3-small">OpenAI</button>
+        <button type="button" class="chip" data-name="Ollama Lokal" data-url="http://localhost:11434/v1" data-llm="qwen2.5:7b" data-emb="nomic-embed-text">Ollama Lokal</button>
+      </div>
+      <form id="provider-form" class="panel">
+        <div class="form-grid">
+          <label>Nama provider<input name="provider_name" type="text" required placeholder="OpenRouter / Ollama Lokal"></label>
+          <label>Base URL<input name="base_url" type="url" required placeholder="https://openrouter.ai/api/v1"></label>
+          <label>Nama model<input name="model_name" type="text" required placeholder="openai/gpt-4o-mini"></label>
+          <label><span>Jenis</span><input id="role-label" type="text" value="LLM (Analisis &amp; Sitasi)" readonly style="opacity: 0.75;"></label>
+        </div>
+        <div class="form-actions"><button class="primary" type="submit">Tambah Provider</button></div>
+      </form>
+    </section>
+
+    <p id="error" class="error" role="alert"></p>
+
+    <section>
+      <h2>Provider tersimpan</h2>
+      <div id="providers" class="providers"></div>
+    </section>
+  </main>
+  <script>
+    /* Theme manager (synced with rail toggle & segmented control) */
+    (() => {
+      const modes = ["system", "light", "dark"];
+      const labels = { system: "Sistem", light: "Terang", dark: "Gelap" };
+      const icons = {
+        system: '<rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line>',
+        light: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>',
+        dark: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>'
+      };
+      const mq = window.matchMedia("(prefers-color-scheme: light)");
+      const railBtn = document.getElementById("theme-toggle");
+      const iconEl = document.getElementById("theme-icon");
+      const labelEl = document.getElementById("theme-label");
+      const segBtns = [...document.querySelectorAll("[data-theme-choice]")];
+
+      function applyTheme(mode) {
+        const resolved = mode === "system" ? (mq.matches ? "light" : "dark") : mode;
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.dataset.themeMode = mode;
+        localStorage.setItem("citeseek-theme", mode);
+        if (iconEl) iconEl.innerHTML = icons[mode];
+        if (labelEl) labelEl.textContent = labels[mode];
+        segBtns.forEach((btn) => {
+          btn.setAttribute("aria-pressed", String(btn.dataset.themeChoice === mode));
+        });
+      }
+
+      applyTheme(localStorage.getItem("citeseek-theme") || "system");
+      mq.addEventListener("change", () => {
+        if ((localStorage.getItem("citeseek-theme") || "system") === "system") applyTheme("system");
+      });
+      if (railBtn) {
+        railBtn.addEventListener("click", () => {
+          const current = localStorage.getItem("citeseek-theme") || "system";
+          const next = modes[(modes.indexOf(current) + 1) % modes.length];
+          applyTheme(next);
+        });
+      }
+      segBtns.forEach((btn) => {
+        btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice));
+      });
+    })();
+
+    const tabs = [...document.querySelectorAll("[role=tab]")];
+    const providersEl = document.getElementById("providers");
+    const errorEl = document.getElementById("error");
+    const banner = document.getElementById("setup-banner");
+    const form = document.getElementById("provider-form");
+    let activeRole = "llm";
+    const roleNames = { llm: "LLM (Analisis & Sitasi)", embedding: "Embedding (Pencarian)" };
+
+    document.querySelectorAll(".presets .chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        form.elements.provider_name.value = chip.dataset.name;
+        form.elements.base_url.value = chip.dataset.url;
+        form.elements.model_name.value = activeRole === "llm" ? chip.dataset.llm : chip.dataset.emb;
+        form.elements.model_name.focus();
+      });
+    });
+
+    async function request(url, options = {}) {
+      const response = await fetch(url, {
+        ...options,
+        headers: { "Content-Type": "application/json", ...(options.headers || {}) }
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Permintaan gagal (HTTP ${response.status})`);
+      return data;
+    }
+
+    function button(label, action, className = "secondary") {
+      const element = document.createElement("button");
+      element.type = "button";
+      element.className = className;
+      element.textContent = label;
+      element.addEventListener("click", action);
+      return element;
+    }
+
+    async function loadRole(role) {
+      activeRole = role;
+      errorEl.textContent = "";
+      document.getElementById("form-title").textContent = `Tambah provider ${roleNames[role]}`;
+      document.getElementById("role-label").value = roleNames[role];
+      const data = await request(`/api/ai/providers?role=${role}`);
+      providersEl.replaceChildren();
+      for (const provider of data.providers) providersEl.append(renderProvider(provider));
+      const configurations = await Promise.all(["llm", "embedding"].map(async current => {
+        const result = await request(`/api/ai/providers?role=${current}`);
+        return result.providers.some(item => item.is_enabled && (item.keys.some(key => key.is_active) || item.keys.length === 0));
+      }));
+      banner.hidden = configurations.every(Boolean);
+      if (data.providers.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "empty";
+        empty.textContent = "Belum ada provider untuk jenis model ini.";
+        providersEl.append(empty);
+      }
+    }
+
+    function renderProvider(provider) {
+      const card = document.createElement("article");
+      card.className = "provider";
+      const head = document.createElement("div");
+      head.className = "provider-head";
+      const title = document.createElement("h3");
+      title.textContent = provider.provider_name;
+      const status = document.createElement("label");
+      status.className = "row";
+      const enabled = document.createElement("input");
+      enabled.type = "checkbox";
+      enabled.checked = provider.is_enabled;
+      enabled.addEventListener("change", async () => {
+        try { await request(`/api/ai/providers/${provider.id}`, { method: "PATCH", body: JSON.stringify({ is_enabled: enabled.checked }) }); await loadRole(activeRole); }
+        catch (error) { errorEl.textContent = error.message; }
+      });
+      status.append(enabled, document.createTextNode("Aktif"));
+      head.append(title, status);
+      const detail = document.createElement("p");
+      detail.className = "muted";
+      detail.style.margin = "4px 0 0";
+      detail.textContent = `${provider.base_url} · Model: ${provider.model_name}`;
+      card.append(head, detail);
+
+      for (const key of provider.keys) {
+        const row = document.createElement("div");
+        row.className = "key-row";
+        const label = document.createElement("label");
+        const checked = document.createElement("input");
+        checked.type = "checkbox";
+        checked.checked = key.is_active;
+        checked.addEventListener("change", async () => {
+          try { await request(`/api/ai/keys/${key.id}`, { method: "PATCH", body: JSON.stringify({ is_active: checked.checked }) }); }
+          catch (error) { errorEl.textContent = error.message; checked.checked = !checked.checked; }
+        });
+        const keyText = document.createElement("span");
+        keyText.textContent = `${key.key_label} · ${key.has_api_key ? "Tersimpan" : "Tanpa API Key"}`;
+        label.append(checked, keyText);
+        const actions = document.createElement("div");
+        actions.className = "row";
+        actions.append(button("Edit", async () => {
+          const labelValue = prompt("Label API Key", key.key_label);
+          if (labelValue === null) return;
+          const next = { key_label: labelValue };
+          const newKey = prompt("API Key baru (kosongkan jika tidak diubah)", "");
+          if (newKey) next.api_key = newKey;
+          try { await request(`/api/ai/keys/${key.id}`, { method: "PATCH", body: JSON.stringify(next) }); await loadRole(activeRole); }
+          catch (error) { errorEl.textContent = error.message; }
+        }));
+        actions.append(button("Hapus key", async () => {
+          if (!confirm(`Hapus ${key.key_label}?`)) return;
+          try { await request(`/api/ai/keys/${key.id}`, { method: "DELETE" }); await loadRole(activeRole); }
+          catch (error) { errorEl.textContent = error.message; }
+        }));
+        row.append(label, actions);
+        card.append(row);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "provider-actions";
+      actions.append(button("Tambah API Key", async () => {
+        const keyLabel = prompt("Label API Key", `Key ${provider.keys.length + 1}`);
+        if (keyLabel === null) return;
+        const apiKey = prompt("API Key (kosong untuk Ollama lokal)", "");
+        if (apiKey === null) return;
+        try {
+          await request(`/api/ai/providers/${provider.id}/keys`, {
+            method: "POST",
+            body: JSON.stringify({ key_label: keyLabel, api_key: apiKey, is_active: true })
+          });
+          await loadRole(activeRole);
+        } catch (error) { errorEl.textContent = error.message; }
+      }));
+      actions.append(button("Tes Koneksi", async () => {
+        try {
+          const result = await request("/api/ai/test", {
+            method: "POST",
+            body: JSON.stringify({ provider_id: provider.id, key_id: provider.keys.find(key => key.is_active)?.id || null })
+          });
+          alert(result.message);
+        } catch (error) { errorEl.textContent = error.message; }
+      }));
+      actions.append(button("Edit Provider", async () => {
+        const providerName = prompt("Nama provider", provider.provider_name);
+        if (providerName === null) return;
+        const baseUrl = prompt("Base URL", provider.base_url);
+        if (baseUrl === null) return;
+        const modelName = prompt("Nama model", provider.model_name);
+        if (modelName === null) return;
+        try {
+          await request(`/api/ai/providers/${provider.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ provider_name: providerName, base_url: baseUrl, model_name: modelName })
+          });
+          await loadRole(activeRole);
+        } catch (error) { errorEl.textContent = error.message; }
+      }));
+      actions.append(button("Hapus Provider", async () => {
+        if (!confirm(`Hapus provider ${provider.provider_name} dan semua key-nya?`)) return;
+        try { await request(`/api/ai/providers/${provider.id}`, { method: "DELETE" }); await loadRole(activeRole); }
+        catch (error) { errorEl.textContent = error.message; }
+      }));
+      card.append(actions);
+      return card;
+    }
+
+    tabs.forEach(tab => tab.addEventListener("click", async () => {
+      tabs.forEach(item => item.setAttribute("aria-selected", String(item === tab)));
+      try { await loadRole(tab.dataset.role); }
+      catch (error) { errorEl.textContent = error.message; }
+    }));
+
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      errorEl.textContent = "";
+      const fields = new FormData(form);
+      try {
+        await request("/api/ai/providers", {
+          method: "POST",
+          body: JSON.stringify({
+            role: activeRole,
+            provider_name: fields.get("provider_name"),
+            base_url: fields.get("base_url"),
+            model_name: fields.get("model_name"),
+            is_enabled: true
+          })
+        });
+        form.reset();
+        await loadRole(activeRole);
+      } catch (error) { errorEl.textContent = error.message; }
+    });
+
+    loadRole(activeRole).catch(error => { errorEl.textContent = error.message; });
+  </script>
+</body>
+</html>

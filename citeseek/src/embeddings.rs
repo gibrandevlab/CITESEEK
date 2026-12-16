@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
 use tokio::sync::Semaphore;
 
 use crate::config::Config;
@@ -47,6 +48,7 @@ pub struct EmbeddingClient {
     next_key: Arc<AtomicUsize>,
     model: String,
     semaphore: Arc<Semaphore>,
+    db: Option<SqlitePool>,
 }
 
 impl EmbeddingClient {
@@ -73,7 +75,13 @@ impl EmbeddingClient {
             next_key: Arc::new(AtomicUsize::new(0)),
             model: model.into(),
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENCY)),
+            db: None,
         })
+    }
+
+    pub fn with_db_pool(mut self, pool: SqlitePool) -> Self {
+        self.db = Some(pool);
+        self
     }
 
     pub fn from_config(config: &Config) -> Result<Self, AppError> {
@@ -88,64 +96,110 @@ impl EmbeddingClient {
         &self.model
     }
 
-    fn next_api_key(&self) -> Option<String> {
-        if self.api_keys.is_empty() {
-            return None;
-        }
-        let index = self.next_key.fetch_add(1, Ordering::Relaxed) % self.api_keys.len();
-        Some(self.api_keys[index].clone())
-    }
-
     async fn embed_batch(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, AppError> {
         let permit = self
             .semaphore
             .acquire()
             .await
             .map_err(|err| AppError::Internal(format!("semaphore embedding tertutup: {err}")))?;
-        let request = EmbeddingRequest {
-            model: &self.model,
-            input: &texts,
-        };
-        let url = format!("{}/embeddings", self.base_url);
-        let mut builder = self.http.post(&url).json(&request);
-        if let Some(key) = self.next_api_key() {
-            builder = builder.bearer_auth(key);
-        }
-        let response = builder
-            .send()
-            .await
-            .map_err(|err| AppError::External(format!("server embedding tidak dapat dihubungi: {err}")))?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(AppError::External(format!(
-                "embedding HTTP {status}: {}",
-                truncate_chars(&body, 300)
-            )));
-        }
-        let mut parsed = response
-            .json::<EmbeddingResponse>()
-            .await
-            .map_err(|err| AppError::InvalidResponse(format!("JSON embedding tidak valid: {err}")))?;
-        drop(permit);
-        if parsed.data.len() != texts.len() {
-            return Err(AppError::InvalidResponse(format!(
-                "jumlah embedding {} tidak cocok dengan jumlah input {}",
-                parsed.data.len(),
-                texts.len()
-            )));
-        }
-        parsed.data.sort_by_key(|datum| datum.index);
-        let mut vectors = Vec::with_capacity(parsed.data.len());
-        for datum in parsed.data {
-            if datum.embedding.is_empty() {
-                return Err(AppError::InvalidResponse(
-                    "server embedding mengembalikan vektor kosong".to_string(),
-                ));
+        let candidates = self.request_candidates().await?;
+        let mut last_error = "tidak ada provider embedding yang aktif".to_string();
+        for candidate in candidates {
+            let request = EmbeddingRequest {
+                model: &candidate.model_name,
+                input: &texts,
+            };
+            let url = format!(
+                "{}/embeddings",
+                candidate.base_url.trim_end_matches('/')
+            );
+            let mut builder = self.http.post(&url).json(&request);
+            if !candidate.api_key.is_empty() {
+                builder = builder.bearer_auth(&candidate.api_key);
             }
-            vectors.push(datum.embedding);
+            let response = builder.send().await;
+            if let Some(pool) = &self.db {
+                crate::ai::mark_key_used(pool, &candidate).await?;
+            }
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    last_error = format!(
+                        "provider embedding {} tidak dapat dihubungi: {error}",
+                        candidate.provider_name
+                    );
+                    continue;
+                }
+            };
+            let status = response.status();
+            if !status.is_success() {
+                let body = response.text().await.unwrap_or_default();
+                last_error = format!(
+                    "provider embedding {} HTTP {status}: {}",
+                    candidate.provider_name,
+                    truncate_chars(&body, 300)
+                );
+                continue;
+            }
+            let mut parsed = match response.json::<EmbeddingResponse>().await {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    last_error = format!("JSON embedding tidak valid: {error}");
+                    continue;
+                }
+            };
+            if parsed.data.len() != texts.len() {
+                last_error = format!(
+                    "jumlah embedding {} tidak cocok dengan jumlah input {}",
+                    parsed.data.len(),
+                    texts.len()
+                );
+                continue;
+            }
+            parsed.data.sort_by_key(|datum| datum.index);
+            let mut vectors = Vec::with_capacity(parsed.data.len());
+            for datum in parsed.data {
+                if datum.embedding.is_empty() {
+                    last_error = "server embedding mengembalikan vektor kosong".to_string();
+                    vectors.clear();
+                    break;
+                }
+                vectors.push(datum.embedding);
+            }
+            if vectors.len() == texts.len() {
+                drop(permit);
+                return Ok(vectors);
+            }
         }
-        Ok(vectors)
+        Err(AppError::External(last_error))
+    }
+
+    async fn request_candidates(&self) -> Result<Vec<crate::ai::ProviderCredential>, AppError> {
+        if let Some(pool) = &self.db {
+            let candidates = crate::ai::claim_credentials(pool, "embedding").await?;
+            if !candidates.is_empty() {
+                return Ok(candidates);
+            }
+        }
+        let mut keys = Vec::new();
+        if self.api_keys.is_empty() {
+            keys.push(String::new());
+        } else {
+            let first = self.next_key.fetch_add(1, Ordering::Relaxed) % self.api_keys.len();
+            keys.extend((0..self.api_keys.len()).map(|offset| {
+                self.api_keys[(first + offset) % self.api_keys.len()].clone()
+            }));
+        }
+        Ok(keys
+            .into_iter()
+            .map(|api_key| crate::ai::ProviderCredential {
+                key_id: None,
+                provider_name: "fallback .env".to_string(),
+                base_url: self.base_url.clone(),
+                model_name: self.model.clone(),
+                api_key,
+            })
+            .collect())
     }
 
     /// Embed all `texts`, preserving their order.

@@ -22,7 +22,6 @@ pub struct Config {
     pub pubmed_base_url: String,
     pub europe_pmc_base_url: String,
     pub doaj_base_url: String,
-    pub database_url: String,
     pub data_dir: String,
     pub python_bin: String,
     pub bind_addr: String,
@@ -70,10 +69,9 @@ impl Config {
             pubmed_base_url: get("PUBMED_BASE_URL", "https://eutils.ncbi.nlm.nih.gov"),
             europe_pmc_base_url: get("EUROPE_PMC_BASE_URL", "https://www.ebi.ac.uk"),
             doaj_base_url: get("DOAJ_BASE_URL", "https://doaj.org"),
-            database_url: get("DATABASE_URL", ""),
             data_dir: get("DATA_DIR", "data"),
             python_bin: get("PYTHON_BIN", "python3"),
-            bind_addr: get("BIND_ADDR", "127.0.0.1:8000"),
+            bind_addr: get("BIND_ADDR", "127.0.0.1:8787"),
         }
     }
 
@@ -136,9 +134,8 @@ mod tests {
     #[test]
     fn defaults_are_safe_for_local_startup() {
         let config = Config::from_lookup(|_| None);
-        assert_eq!(config.bind_addr, "127.0.0.1:8000");
+        assert_eq!(config.bind_addr, "127.0.0.1:8787");
         assert_eq!(config.embed_model, "bge-m3");
-        assert_eq!(config.database_url, "");
         assert_eq!(config.data_dir, "data");
         assert_eq!(config.python_bin, "python3");
         assert_eq!(config.openalex_base_url, "https://api.openalex.org");
@@ -151,7 +148,7 @@ mod tests {
             "EMBED_MODEL" => Some(" other ".to_string()),
             _ => None,
         });
-        assert_eq!(config.bind_addr, "127.0.0.1:8000");
+        assert_eq!(config.bind_addr, "127.0.0.1:8787");
         assert_eq!(config.embed_model, "other");
     }
 

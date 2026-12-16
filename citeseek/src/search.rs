@@ -540,8 +540,6 @@ pub async fn run_search_job(state: AppState, job_id: String, request: SearchRequ
 mod tests {
     use super::*;
     use serde_json::{Value, json};
-    use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
-    use std::str::FromStr;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -593,40 +591,14 @@ mod tests {
         }
     }
 
-    fn test_database_url() -> Option<String> {
-        let read = |key: &str| {
-            std::env::var(key)
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-        };
-        if let Some(url) = read("DATABASE_URL") {
-            return Some(url);
-        }
-        dotenvy::dotenv().ok();
-        read("DATABASE_URL")
-    }
-
-    async fn test_pool() -> Option<sqlx::MySqlPool> {
-        let url = test_database_url()?;
-        let options = MySqlConnectOptions::from_str(&url)
-            .map(|options| options.database("citeseek_test"))
-            .ok()?;
-        let pool = MySqlPoolOptions::new()
-            .max_connections(5)
-            .connect_with(options)
-            .await
-            .ok()?;
-        for statement in crate::db::SCHEMA {
-            sqlx::raw_sql(*statement).execute(&pool).await.ok()?;
-        }
-        Some(pool)
+    async fn test_pool() -> Option<sqlx::SqlitePool> {
+        crate::db::test_pool().await.ok()
     }
 
     #[tokio::test]
     async fn mocked_search_ingests_downloads_and_cites_pages() {
         let Some(pool) = test_pool().await else {
-            eprintln!("tes pipeline dilewati: DATABASE_URL belum diisi");
+            eprintln!("tes pipeline dilewati: gagal membuat database SQLite");
             return;
         };
         let server = MockServer::start().await;

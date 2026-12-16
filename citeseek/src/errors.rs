@@ -11,6 +11,8 @@ pub enum AppError {
     Config(String),
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
+    #[error("migrasi database gagal: {0}")]
+    Migration(#[from] sqlx::migrate::MigrateError),
     #[error("kesalahan I/O: {0}")]
     Io(#[from] std::io::Error),
     #[error("JSON tidak valid: {0}")]
@@ -31,7 +33,10 @@ impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let status = match self {
             AppError::Config(_) | AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            AppError::Database(_) | AppError::Io(_) | AppError::Json(_) => {
+            AppError::Database(_)
+            | AppError::Migration(_)
+            | AppError::Io(_)
+            | AppError::Json(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
             AppError::External(_) | AppError::InvalidResponse(_) => StatusCode::BAD_GATEWAY,

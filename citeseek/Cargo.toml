@@ -1,25 +1,32 @@
 [package]
 name = "citeseek"
-version = "0.1.0"
+version = "1.1.0"
 edition = "2024"
+build = "build.rs"
 
 [dependencies]
 anyhow = "1.0.105"
 axum = { version = "0.8.9", features = ["multipart"] }
 dotenvy = "0.15.7"
+open = "5"
 futures = "0.3.34"
 quick-xml = "0.42.0"
 reqwest = { version = "0.13.5", features = ["json", "query", "stream"] }
+lopdf = "0.38"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "mysql", "mysql-rsa"] }
-tempfile = "3.27.0"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate", "chrono", "uuid"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["full"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 
+[build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+winres = "0.1"
+
 [dev-dependencies]
+tempfile = "3.27.0"
 wiremock = "0.6.5"

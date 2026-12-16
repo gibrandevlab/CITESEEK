@@ -3,29 +3,63 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Riwayat â€” CiteSeek</title>
+  <link rel="icon" type="image/png" href="/logo.png">
+  <title>Riwayat — CiteSeek</title>
+  <script>
+    (() => {
+      const saved = localStorage.getItem("citeseek-theme") || "system";
+      const resolved = saved === "system"
+        ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
+        : saved;
+      document.documentElement.dataset.theme = resolved;
+      document.documentElement.dataset.themeMode = saved;
+    })();
+  </script>
   <style>
 /* CiteSeek shared tokens + chrome.
    The backend embeds each HTML page with include_str!, so these rules are also
    inlined into each page. Keep this file and the inline copies in sync. */
 
-:root {
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #17181b;
   --surface: #202226;
+  --surface-hover: #272a30;
   --line: #34363b;
   --text: #e8e8e6;
   --muted: #9a9ca1;
   --accent: #2a8c92;
+  --accent-hover: #329ea5;
+  --accent-soft: rgba(42, 140, 146, 0.14);
+  --primary-fg: #0c0d0f;
   --danger: #c96a6a;
   --warning: #b99a5b;
+  --shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f7f5;
+  --surface: #ffffff;
+  --surface-hover: #f0f0ed;
+  --line: #e2e2dd;
+  --text: #18181b;
+  --muted: #66686e;
+  --accent: #1f7a80;
+  --accent-hover: #186469;
+  --accent-soft: rgba(31, 122, 128, 0.1);
+  --primary-fg: #ffffff;
+  --danger: #c44545;
+  --warning: #9e7b2f;
+  --shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
 }
 
 * { box-sizing: border-box; }
-html { color-scheme: dark; }
 body {
   margin: 0;
   min-height: 100dvh;
-  padding-left: 76px;
+  padding-left: 84px;
   background: var(--bg);
   color: var(--text);
   font-family: "Figtree", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -35,8 +69,8 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 h1, h2, h3, strong, b, th { font-weight: 600; }
-h1 { margin: 0; font-size: 1.75rem; letter-spacing: -0.01em; }
-h2 { margin: 2rem 0 0.75rem; font-size: 1rem; }
+h1 { margin: 0; font-size: 1.75rem; letter-spacing: -0.015em; }
+h2 { margin: 1.75rem 0 0.75rem; font-size: 1.05rem; }
 p { margin: 0 0 0.75rem; }
 a { color: var(--accent); text-decoration: none; word-break: break-word; }
 a:hover { text-decoration: underline; }
@@ -56,22 +90,24 @@ button:disabled { opacity: 0.55; cursor: default; }
   border: 0;
 }
 .muted { color: var(--muted); font-size: 0.86rem; }
-.row { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; }
+.row { display: flex; flex-wrap: wrap; gap: 0.5rem 0.85rem; align-items: center; }
 
 /* Left nav rail */
 .rail {
   position: fixed;
   inset: 0 auto 0 0;
-  width: 76px;
+  width: 84px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 6px;
-  padding: 16px 10px;
+  padding: 16px 8px;
   background: var(--surface);
   border-right: 1px solid var(--line);
   z-index: 20;
 }
+.rail-brand { display: grid; place-items: center; margin: 0 0 8px; padding: 5px; }
+.rail-brand img { width: 36px; height: 36px; object-fit: contain; }
 .rail-link {
   position: relative;
   display: flex;
@@ -79,21 +115,25 @@ button:disabled { opacity: 0.55; cursor: default; }
   align-items: center;
   gap: 5px;
   padding: 10px 4px 8px;
+  border: 0;
   border-radius: 10px;
+  background: transparent;
   color: var(--muted);
-  font-size: 0.7rem;
-  font-weight: 400;
+  font-size: 0.68rem;
+  font-weight: 500;
   line-height: 1.2;
+  text-align: center;
   text-decoration: none;
+  white-space: nowrap;
 }
-.rail-link svg { display: block; width: 20px; height: 20px; }
+.rail-link svg { display: block; width: 20px; height: 20px; flex-shrink: 0; }
 .rail-link:hover { color: var(--text); background: var(--bg); text-decoration: none; }
 .rail-link.active { color: var(--text); background: var(--bg); }
 .rail-link.active svg { color: var(--accent); }
 .rail-link.active::before {
   content: "";
   position: absolute;
-  left: -10px;
+  left: -8px;
   top: 12px;
   bottom: 12px;
   width: 3px;
@@ -101,6 +141,7 @@ button:disabled { opacity: 0.55; cursor: default; }
   background: var(--accent);
 }
 .rail-link:focus-visible { outline-offset: -2px; }
+.rail-theme { margin-top: auto; }
 
 @media (max-width: 699px) {
   body { padding-left: 0; padding-bottom: 72px; }
@@ -112,12 +153,15 @@ button:disabled { opacity: 0.55; cursor: default; }
     flex-direction: row;
     align-items: stretch;
     justify-content: space-between;
-    gap: 4px;
-    padding: 8px 10px;
+    gap: 2px;
+    padding: 8px 8px;
     border-right: 0;
     border-top: 1px solid var(--line);
   }
-  .rail-link { flex: 1; justify-content: center; padding: 6px 2px; }
+  .rail-brand { flex: 0 0 36px; margin: 0; padding: 2px; }
+  .rail-brand img { width: 28px; height: 28px; }
+  .rail-link { flex: 1; justify-content: center; padding: 6px 2px; font-size: 0.65rem; }
+  .rail-theme { margin-top: 0; }
   .rail-link.active::before {
     left: 20%;
     right: 20%;
@@ -130,273 +174,224 @@ button:disabled { opacity: 0.55; cursor: default; }
 }
 
 /* Page shell */
-.page {
-  width: min(760px, calc(100% - 48px));
+.page.page-doc {
+  width: min(860px, calc(100% - 48px));
   min-height: 100dvh;
   margin-inline: auto;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  padding: 48px 0;
+  justify-content: flex-start;
+  padding: 40px 0 64px;
 }
-body.has-results .page { justify-content: flex-start; padding-top: 40px; }
-.search-head { text-align: center; margin-bottom: 1.75rem; }
-.search-head h1 { margin-bottom: 0.35rem; }
-.tagline { margin: 0; color: var(--muted); font-size: 0.95rem; }
-body.has-results .search-head { text-align: left; margin-bottom: 1rem; }
+.page-head { margin-bottom: 1.5rem; }
+.page-head h1 { margin-bottom: 0.3rem; }
+.page-head p { margin: 0; max-width: 68ch; color: var(--muted); font-size: 0.95rem; }
 
-/* Search composer */
-.composer { margin: 0; }
-.composer-box {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 14px 12px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 20px;
-}
-.composer-box:focus-within { border-color: var(--accent); }
-.composer-box textarea {
-  width: 100%;
-  min-height: 5.5rem;
-  padding: 2px 4px;
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  color: var(--text);
-  font-size: 1rem;
-  line-height: 1.5;
-  resize: vertical;
-  outline: none;
-}
-.composer-box textarea::placeholder { color: var(--muted); }
-body.has-results .composer-box textarea { min-height: 3.5rem; }
-.composer-bar {
+.toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 16px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
+  gap: 10px 14px;
+  margin-bottom: 1.5rem;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
 }
-.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
-.filters label {
+.toolbar-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.toolbar label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   color: var(--muted);
-  font-size: 0.82rem;
-  white-space: nowrap;
+  font-size: 0.85rem;
 }
-.filters input[type="number"] {
-  width: 4.9rem;
-  padding: 5px 7px;
+
+select, input[type="text"] {
+  padding: 8px 11px;
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 9px;
   color: var(--text);
-  font-size: 0.82rem;
+  font-size: 0.88rem;
 }
-.filters input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
-.primary {
-  padding: 9px 16px;
+select:focus, input[type="text"]:focus { border-color: var(--accent); outline: none; }
+
+button:not(.rail-link) {
+  padding: 8px 13px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--text);
+  font-size: 0.85rem;
+  line-height: 1.3;
+}
+button:not(.rail-link):hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+}
+.btn-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 14px;
   background: var(--accent);
   border: 1px solid var(--accent);
-  border-radius: 10px;
-  color: #0c0d0f;
-  font-size: 0.9rem;
+  border-radius: 9px;
+  color: var(--primary-fg);
+  font-size: 0.86rem;
   font-weight: 600;
-  line-height: 1.2;
+  text-decoration: none;
 }
-.primary:hover { background: #2f9aa1; border-color: #2f9aa1; }
-.status-line { min-height: 1.2rem; padding: 8px 4px 0; }
+.btn-link:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  text-decoration: none;
+}
 
-/* Messages */
 .error {
-  margin: 1rem 0 0;
+  margin: 0 0 1.25rem;
   padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
   border-left: 3px solid var(--danger);
+  border-radius: 8px;
   color: var(--text);
-  font-size: 0.92rem;
+  font-size: 0.9rem;
   line-height: 1.5;
   overflow-wrap: anywhere;
-  white-space: normal;
 }
 .error:empty { display: none; }
 .warnings {
-  margin-top: 1rem;
-  padding: 2px 0 2px 12px;
+  margin-top: 0.75rem;
+  padding: 4px 0 4px 12px;
   border-left: 3px solid var(--warning);
   color: var(--muted);
-  font-size: 0.86rem;
+  font-size: 0.85rem;
 }
 .warnings:empty { display: none; }
 .warnings p { margin: 0.2rem 0; overflow-wrap: anywhere; }
 
-/* Results */
-#result { margin-top: 1.25rem; }
+/* History entries */
+.history-list { display: grid; gap: 14px; }
+.history-card {
+  padding: 1.15rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.history-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 0.6rem;
+}
+.history-question {
+  display: block;
+  margin-bottom: 0.65rem;
+  font-size: 1.02rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 pre.answer {
-  max-width: 70ch;
+  max-width: 72ch;
   margin: 0;
   padding: 0;
   background: transparent;
   border: 0;
   color: var(--text);
   font-family: inherit;
-  font-size: 1rem;
-  line-height: 1.7;
+  font-size: 0.96rem;
+  line-height: 1.68;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-#sources, #papers { display: block; }
-#sources .card, #papers .card {
-  padding: 1rem 0;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-}
-#sources .card:first-child, #papers .card:first-child { padding-top: 0.25rem; }
-#sources .card > strong, #papers .card > strong {
-  display: block;
-  margin-bottom: 3px;
-  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 .badge {
   display: inline-block;
-  margin-right: 6px;
-  padding: 1px 8px;
+  padding: 2px 9px;
+  background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--muted);
-  font-size: 0.72rem;
-  line-height: 1.5;
+  font-size: 0.74rem;
+  line-height: 1.45;
+}
+.badge.accent {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+  font-weight: 500;
 }
 .citation {
-  margin: 0;
-  padding: 4px 10px;
-  background: transparent;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--text);
-  font-size: 0.8rem;
-  line-height: 1.4;
-}
-.citation:hover { border-color: var(--accent); }
-select {
-  padding: 6px 8px;
+  display: inline-block;
+  padding: 3px 9px;
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 7px;
   color: var(--text);
-  font-size: 0.85rem;
+  font-size: 0.78rem;
 }
-button:not(.primary):not(.citation) {
-  padding: 6px 12px;
-  background: transparent;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--text);
-  font-size: 0.85rem;
-  line-height: 1.4;
+details.sources-fold {
+  margin-top: 0.85rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
 }
-button:not(.primary):not(.citation):hover { border-color: var(--accent); }
-details { margin-top: 0.5rem; }
-summary { cursor: pointer; color: var(--muted); font-size: 0.86rem; }
-details p { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
-
-/* Quote panel */
-#quote-panel {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: min(46rem, 100vw);
-  overflow: auto;
-  padding: 1.25rem;
-  background: var(--surface);
-  color: var(--text);
-  border-left: 1px solid var(--line);
-  z-index: 30;
-}
-#quote-panel[hidden] { display: none; }
-#quote-panel canvas { max-width: 100%; border: 1px solid var(--line); }
-.panel-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 0.75rem; }
-.panel-header strong { overflow-wrap: anywhere; }
-#quote-text { max-width: none; }
-
-/* Document pages (Chat, Koleksi, Riwayat) */
-.page.page-doc {
-  width: min(900px, calc(100% - 48px));
-  justify-content: flex-start;
-  padding: 40px 0;
-}
-.page-head { margin-bottom: 1.5rem; }
-.page-head h1 { margin-bottom: 0.35rem; }
-.page-head p { margin: 0; max-width: 70ch; color: var(--muted); font-size: 0.95rem; }
-
-.panel-form {
-  margin: 0 0 1.5rem;
-  padding: 1rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-}
-.stack-form { display: grid; gap: 0.7rem; }
-form.panel-form > strong { font-size: 0.95rem; }
-form.panel-form label { color: var(--muted); font-size: 0.82rem; }
-
-input[type="text"], input[type="number"], input[type="file"], textarea {
-  padding: 7px 9px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--text);
-  font-size: 0.86rem;
-}
-textarea { width: 100%; min-height: 5rem; line-height: 1.5; resize: vertical; }
-input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
-.row label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+details.sources-fold summary {
+  cursor: pointer;
   color: var(--muted);
-  font-size: 0.82rem;
+  font-size: 0.84rem;
+  font-weight: 500;
 }
-
+details.sources-fold summary:hover { color: var(--text); }
 .card {
-  padding: 1rem 0;
-  background: transparent;
-  border: 0;
+  padding: 0.75rem 0;
   border-bottom: 1px solid var(--line);
-  border-radius: 0;
 }
+.card:last-child { border-bottom: 0; padding-bottom: 0; }
 .card > strong {
   display: block;
-  margin-bottom: 3px;
-  line-height: 1.4;
+  margin-bottom: 2px;
+  font-size: 0.92rem;
   overflow-wrap: anywhere;
 }
-.card > .row { margin-top: 0.5rem; }
+.card > .row { margin-top: 0.4rem; }
 
-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
-th, td {
-  padding: 0.55rem 0.6rem;
-  border-bottom: 1px solid var(--line);
-  text-align: left;
-  vertical-align: top;
-  overflow-wrap: anywhere;
+/* Empty state */
+.empty-state {
+  padding: 2.5rem 1.5rem;
+  background: var(--surface);
+  border: 1px dashed var(--line);
+  border-radius: 16px;
+  text-align: center;
 }
-th { color: var(--muted); font-weight: 600; }
-#compare-table { overflow-x: auto; }
-section { margin-top: 1.25rem; }
+.empty-state-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 0.75rem;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.empty-state-icon svg { width: 22px; height: 22px; }
+.empty-state h3 { margin: 0 0 0.3rem; font-size: 1.05rem; }
+.empty-state p { margin: 0 auto 1.1rem; max-width: 42ch; color: var(--muted); font-size: 0.88rem; }
+
+.rerun-box {
+  margin-bottom: 1.5rem;
+  padding: 1.15rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 14px;
+}
   </style>
 </head>
 <body>
   <nav class="rail" aria-label="Navigasi utama">
+    <a href="/" class="rail-brand" aria-label="CiteSeek"><img src="/logo.png" alt="CiteSeek"></a>
     <a href="/" class="rail-link">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><line x1="16.5" y1="16.5" x2="21" y2="21"></line></svg>
       <span>Cari</span>
@@ -413,34 +408,89 @@ section { margin-top: 1.25rem; }
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15.5 14"></polyline></svg>
       <span>Riwayat</span>
     </a>
+    <a href="/pengaturan-ai" class="rail-link">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.6 2.77-.08-.02a1.7 1.7 0 0 0-1.8.72l-.04.07h-3.2l-.04-.07a1.7 1.7 0 0 0-1.8-.72l-.08.02-1.6-2.77.06-.06A1.7 1.7 0 0 0 10 15l-.07-.04v-3.2L10 11.7a1.7 1.7 0 0 0-.34-1.88L9.6 9.76l1.6-2.77.08.02a1.7 1.7 0 0 0 1.8-.72l.04-.07h3.2l.04.07a1.7 1.7 0 0 0 1.8.72l.08-.02 1.6 2.77-.06.06A1.7 1.7 0 0 0 19.4 11.7l.07.04v3.2z"></path></svg>
+      <span>Pengaturan AI</span>
+    </a>
+    <button type="button" id="theme-toggle" class="rail-link rail-theme" title="Ganti tampilan (Gelap / Terang / Sistem)">
+      <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"></svg>
+      <span id="theme-label">Sistem</span>
+    </button>
   </nav>
   <main class="page page-doc">
     <header class="page-head">
       <h1>Riwayat</h1>
-      <p>Pertanyaan, jawaban, dan sumber disimpan per koleksi. Jawaban tersimpan dipakai ulang hanya jika pertanyaan, filter, model, dan daftar paper tidak berubah.</p>
+      <p>Arsip pertanyaan, jawaban bersitasi, dan sumber referensi yang pernah dijalankan.</p>
     </header>
-    <div class="row">
-      <label for="collection-filter">Koleksi
-        <select id="collection-filter"><option value="">Semua</option></select>
-      </label>
-      <button type="button" id="refresh-button">Muat ulang</button>
-      <span id="status" class="muted"></span>
+
+    <div class="toolbar">
+      <div class="toolbar-group">
+        <label for="collection-filter">Koleksi
+          <select id="collection-filter">
+            <option value="">Semua aktivitas</option>
+          </select>
+        </label>
+        <input type="text" id="search-history" placeholder="Cari di riwayat...">
+      </div>
+      <div class="toolbar-group">
+        <span id="status" class="muted"></span>
+        <button type="button" id="refresh-button">Muat ulang</button>
+      </div>
     </div>
+
     <p id="error" class="error"></p>
-    <section>
-      <h2>Daftar riwayat</h2>
-      <div id="entries"></div>
-    </section>
-    <section id="rerun-section" hidden>
-      <h2>Hasil jalankan ulang</h2>
-      <p id="rerun-status" class="muted"></p>
+
+    <section id="rerun-section" class="rerun-box" hidden>
+      <div class="row" style="justify-content: space-between; margin-bottom: 0.5rem;">
+        <strong>Hasil jalankan ulang</strong>
+        <span id="rerun-status" class="muted"></span>
+      </div>
       <pre class="answer" id="rerun-answer"></pre>
       <div id="rerun-warnings" class="warnings"></div>
       <div id="rerun-sources"></div>
     </section>
+
+    <div id="entries" class="history-list"></div>
   </main>
   <script>
+    /* Theme manager */
+    (() => {
+      const modes = ["system", "light", "dark"];
+      const labels = { system: "Sistem", light: "Terang", dark: "Gelap" };
+      const icons = {
+        system: '<rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line>',
+        light: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>',
+        dark: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>'
+      };
+      const mq = window.matchMedia("(prefers-color-scheme: light)");
+      const btn = document.getElementById("theme-toggle");
+      const iconEl = document.getElementById("theme-icon");
+      const labelEl = document.getElementById("theme-label");
+
+      function applyTheme(mode) {
+        const resolved = mode === "system" ? (mq.matches ? "light" : "dark") : mode;
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.dataset.themeMode = mode;
+        localStorage.setItem("citeseek-theme", mode);
+        if (iconEl) iconEl.innerHTML = icons[mode];
+        if (labelEl) labelEl.textContent = labels[mode];
+      }
+
+      applyTheme(localStorage.getItem("citeseek-theme") || "system");
+      mq.addEventListener("change", () => {
+        if ((localStorage.getItem("citeseek-theme") || "system") === "system") applyTheme("system");
+      });
+      if (btn) {
+        btn.addEventListener("click", () => {
+          const current = localStorage.getItem("citeseek-theme") || "system";
+          const next = modes[(modes.indexOf(current) + 1) % modes.length];
+          applyTheme(next);
+        });
+      }
+    })();
+
     const collectionFilter = document.getElementById("collection-filter");
+    const searchHistory = document.getElementById("search-history");
     const entriesEl = document.getElementById("entries");
     const statusEl = document.getElementById("status");
     const errorEl = document.getElementById("error");
@@ -471,7 +521,7 @@ section { margin-top: 1.25rem; }
     function renderSources(node, sources) {
       clear(node);
       if (!sources || sources.length === 0) {
-        node.appendChild(el("p", "Tidak ada sumber yang lolos validasi sitasi.", "muted"));
+        node.appendChild(el("p", "Tidak ada sumber sitasi.", "muted"));
         return;
       }
       for (const group of sources) {
@@ -480,7 +530,7 @@ section { margin-top: 1.25rem; }
         card.appendChild(el("strong", paper.title || "(tanpa judul)"));
         const meta = [paper.journal, paper.year, paper.doi ? "DOI: " + paper.doi : null]
           .filter(Boolean)
-          .join(" Â· ");
+          .join(" · ");
         if (meta) card.appendChild(el("div", meta, "muted"));
         const citations = el("div", null, "row");
         for (const citation of group.citations || []) {
@@ -488,7 +538,7 @@ section { margin-top: 1.25rem; }
             ? "[" + citation.key + ", hal. " + citation.page + "]"
             : "[" + citation.key + "]";
           citations.appendChild(
-            el("span", label + (citation.is_abstract ? " (hanya abstrak)" : ""), "citation")
+            el("span", label + (citation.is_abstract ? " (abstrak)" : ""), "citation")
           );
         }
         card.appendChild(citations);
@@ -499,28 +549,64 @@ section { margin-top: 1.25rem; }
     function renderEntries() {
       clear(entriesEl);
       if (entries.length === 0) {
-        entriesEl.appendChild(el("p", "Belum ada riwayat.", "muted"));
+        const box = el("div", null, "empty-state");
+        const icon = el("div", null, "empty-state-icon");
+        icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15.5 14"></polyline></svg>';
+        box.appendChild(icon);
+        box.appendChild(el("h3", "Belum ada riwayat"));
+        box.appendChild(el("p", "Semua pertanyaan riset dan hasil chat dengan koleksi akan tersimpan otomatis di sini."));
+        const cta = el("a", "Mulai riset pertama", "btn-link");
+        cta.href = "/";
+        box.appendChild(cta);
+        entriesEl.appendChild(box);
         return;
       }
-      for (const entry of entries) {
-        const card = el("div", null, "card");
-        const kind = entry.kind_label || entry.kind || "";
-        const collection = entry.collection_id ? collectionName(entry.collection_id) : "";
-        const header = [kind, collection, entry.created_at].filter(Boolean).join(" Â· ");
-        card.appendChild(el("div", header, "muted"));
-        card.appendChild(el("strong", entry.question || "(tanpa pertanyaan)"));
-        card.appendChild(el("pre", entry.answer || "", "answer"));
-        const sourcesTitle = el("div", "Sumber", "muted");
-        card.appendChild(sourcesTitle);
-        const sourcesBox = el("div");
-        renderSources(sourcesBox, entry.sources);
-        card.appendChild(sourcesBox);
-        const controls = el("div", null, "row");
+
+      const query = searchHistory.value.trim().toLowerCase();
+      const filtered = query
+        ? entries.filter(
+            (e) =>
+              (e.question || "").toLowerCase().includes(query) ||
+              (e.answer || "").toLowerCase().includes(query)
+          )
+        : entries;
+
+      if (filtered.length === 0) {
+        entriesEl.appendChild(el("p", "Tidak ada entri yang cocok dengan kata kunci.", "muted"));
+        return;
+      }
+
+      for (const entry of filtered) {
+        const card = el("article", null, "history-card");
+
+        const metaRow = el("div", null, "history-meta");
+        const tags = el("div", null, "row");
+        const kind = entry.kind_label || entry.kind || "Cari";
+        tags.appendChild(el("span", kind, "badge accent"));
+        const colName = entry.collection_id ? collectionName(entry.collection_id) : "";
+        if (colName) tags.appendChild(el("span", colName, "badge"));
+        if (entry.created_at) tags.appendChild(el("span", entry.created_at, "muted"));
+        metaRow.appendChild(tags);
+
         const rerun = el("button", "Jalankan ulang");
         rerun.type = "button";
         rerun.addEventListener("click", () => rerunEntry(entry, rerun));
-        controls.appendChild(rerun);
-        card.appendChild(controls);
+        metaRow.appendChild(rerun);
+        card.appendChild(metaRow);
+
+        card.appendChild(el("strong", entry.question || "(tanpa pertanyaan)", "history-question"));
+        card.appendChild(el("pre", entry.answer || "", "answer"));
+
+        const sourceCount = (entry.sources || []).length;
+        if (sourceCount > 0) {
+          const fold = el("details", null, "sources-fold");
+          fold.appendChild(el("summary", `Sumber referensi (${sourceCount})`));
+          const sourcesBox = el("div");
+          renderSources(sourcesBox, entry.sources);
+          fold.appendChild(sourcesBox);
+          card.appendChild(fold);
+        }
+
         entriesEl.appendChild(card);
       }
     }
@@ -543,8 +629,9 @@ section { margin-top: 1.25rem; }
       rerunAnswer.textContent = "";
       clear(rerunWarnings);
       clear(rerunSources);
-      rerunStatus.textContent = "Mengirim permintaanâ€¦";
+      rerunStatus.textContent = "Memproses ulang...";
       button.disabled = true;
+      rerunSection.scrollIntoView({ behavior: "smooth", block: "nearest" });
       try {
         let payload;
         let endpoint;
@@ -578,7 +665,7 @@ section { margin-top: 1.25rem; }
           rerunWarnings.appendChild(el("p", warning));
         }
         renderSources(rerunSources, result.sources);
-        rerunStatus.textContent = result.reused ? "Selesai (memakai riwayat)." : "Selesai.";
+        rerunStatus.textContent = result.reused ? "Selesai (dari cache)." : "Selesai.";
         await loadEntries();
       } catch (err) {
         errorEl.textContent = err instanceof Error ? err.message : String(err);
@@ -590,7 +677,7 @@ section { margin-top: 1.25rem; }
 
     async function loadEntries() {
       errorEl.textContent = "";
-      statusEl.textContent = "Memuatâ€¦";
+      statusEl.textContent = "Memuat...";
       try {
         const params = new URLSearchParams();
         const collectionId = collectionFilter.value;
@@ -604,7 +691,7 @@ section { margin-top: 1.25rem; }
         if (!response.ok) throw new Error(data.error || "Gagal memuat riwayat.");
         entries = data.entries || [];
         renderEntries();
-        statusEl.textContent = entries.length + " entri.";
+        statusEl.textContent = entries.length + " entri";
       } catch (err) {
         errorEl.textContent = err instanceof Error ? err.message : String(err);
         statusEl.textContent = "";
@@ -628,6 +715,7 @@ section { margin-top: 1.25rem; }
     }
 
     collectionFilter.addEventListener("change", loadEntries);
+    searchHistory.addEventListener("input", renderEntries);
     document.getElementById("refresh-button").addEventListener("click", loadEntries);
 
     loadCollections()

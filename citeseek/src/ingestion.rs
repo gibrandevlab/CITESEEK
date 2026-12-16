@@ -6,7 +6,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::MySqlPool;
+use sqlx::SqlitePool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
@@ -248,11 +248,24 @@ impl PdfConverter {
         if let Some(pages) = &self.mock_pages {
             return Ok(pages.clone());
         }
+        let native_path = pdf_path.to_path_buf();
+        let native = tokio::task::spawn_blocking(move || extract_pdf_pages(&native_path))
+            .await
+            .map_err(|err| AppError::Internal(format!("worker ekstraksi PDF gagal: {err}")))?;
+        let native_error = match native {
+            Ok(pages) if pages.iter().any(|page| !page.markdown.trim().is_empty()) => {
+                return Ok(pages);
+            }
+            Ok(_) => None,
+            Err(error) => Some(error.to_string()),
+        };
         if !self.script_path.exists() {
-            return Err(AppError::Config(format!(
-                "skrip konverter PDF tidak ditemukan: {}",
-                self.script_path.display()
-            )));
+            return match native_error {
+                Some(error) => Err(AppError::External(format!(
+                    "ekstraksi PDF native gagal dan fallback Python tidak tersedia: {error}"
+                ))),
+                None => Ok(Vec::new()),
+            };
         }
         let command = tokio::process::Command::new(&self.python_bin)
             .arg(&self.script_path)
@@ -285,6 +298,28 @@ impl PdfConverter {
     }
 }
 
+fn extract_pdf_pages(pdf_path: &Path) -> Result<Vec<PageChunk>, AppError> {
+    let document = lopdf::Document::load(pdf_path)
+        .map_err(|err| AppError::InvalidResponse(format!("PDF tidak dapat dibaca: {err}")))?;
+    document
+        .get_pages()
+        .keys()
+        .map(|page_number| {
+            let markdown = document
+                .extract_text(&[*page_number])
+                .map_err(|err| {
+                    AppError::InvalidResponse(format!(
+                        "teks PDF halaman {page_number} tidak dapat diekstrak: {err}"
+                    ))
+                })?;
+            Ok(PageChunk {
+                page: *page_number as i32,
+                markdown,
+            })
+        })
+        .collect()
+}
+
 fn ensure_not_scanned(pages: &[PageChunk]) -> Result<(), AppError> {
     if pages.is_empty() || pages.iter().all(|page| page.markdown.trim().is_empty()) {
         return Err(AppError::BadRequest(
@@ -295,7 +330,7 @@ fn ensure_not_scanned(pages: &[PageChunk]) -> Result<(), AppError> {
 }
 
 async fn vectors_for_chunks(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     embed: &EmbeddingClient,
     file_hash: &str,
     chunks: &[NewChunk],
@@ -347,7 +382,7 @@ pub async fn save_pdf_bytes(
 }
 
 async fn ingest_stored_pdf(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     embed: &EmbeddingClient,
     converter: &PdfConverter,
     paper: &mut Paper,
@@ -398,7 +433,7 @@ async fn ingest_stored_pdf(
 pub async fn ingest_pdf_url(
     http: &reqwest::Client,
     data_dir: &Path,
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     embed: &EmbeddingClient,
     converter: &PdfConverter,
     paper: &mut Paper,
@@ -413,7 +448,7 @@ pub async fn ingest_pdf_url(
 #[allow(dead_code)] // Dipakai endpoint upload mulai M7.
 pub async fn ingest_pdf_bytes(
     data_dir: &Path,
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     embed: &EmbeddingClient,
     converter: &PdfConverter,
     paper: &mut Paper,
@@ -425,7 +460,7 @@ pub async fn ingest_pdf_bytes(
 
 /// Ingest only the abstract of `paper` as a single chunk with no page number.
 pub async fn ingest_abstract(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     embed: &EmbeddingClient,
     paper: &mut Paper,
 ) -> Result<IngestResult, AppError> {

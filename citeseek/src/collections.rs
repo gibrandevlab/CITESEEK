@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
-use sqlx::{MySqlPool, Row};
+use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -28,7 +28,7 @@ fn clean_name(raw: &str) -> Result<String, AppError> {
     Ok(name)
 }
 
-fn collection_from_row(row: &sqlx::mysql::MySqlRow) -> Result<Collection, AppError> {
+fn collection_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Collection, AppError> {
     Ok(Collection {
         id: row.try_get("id")?,
         name: row.try_get("name")?,
@@ -37,11 +37,11 @@ fn collection_from_row(row: &sqlx::mysql::MySqlRow) -> Result<Collection, AppErr
     })
 }
 
-pub async fn list_collections(pool: &MySqlPool) -> Result<Vec<Collection>, AppError> {
+pub async fn list_collections(pool: &SqlitePool) -> Result<Vec<Collection>, AppError> {
     let rows = sqlx::query(
         "SELECT id, name, \
-         DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s') AS created_at, \
-         DATE_FORMAT(updated_at, '%Y-%m-%dT%H:%i:%s') AS updated_at \
+         strftime('%Y-%m-%dT%H:%M:%S', created_at) AS created_at, \
+         strftime('%Y-%m-%dT%H:%M:%S', updated_at) AS updated_at \
          FROM collections ORDER BY updated_at DESC, name",
     )
         .fetch_all(pool)
@@ -50,13 +50,13 @@ pub async fn list_collections(pool: &MySqlPool) -> Result<Vec<Collection>, AppEr
 }
 
 pub async fn get_collection(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     id: &str,
 ) -> Result<Option<Collection>, AppError> {
     let row = sqlx::query(
         "SELECT id, name, \
-         DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s') AS created_at, \
-         DATE_FORMAT(updated_at, '%Y-%m-%dT%H:%i:%s') AS updated_at \
+         strftime('%Y-%m-%dT%H:%M:%S', created_at) AS created_at, \
+         strftime('%Y-%m-%dT%H:%M:%S', updated_at) AS updated_at \
          FROM collections WHERE id = ?",
     )
         .bind(id)
@@ -65,17 +65,17 @@ pub async fn get_collection(
     row.as_ref().map(collection_from_row).transpose()
 }
 
-async fn require_collection(pool: &MySqlPool, id: &str) -> Result<Collection, AppError> {
+async fn require_collection(pool: &SqlitePool, id: &str) -> Result<Collection, AppError> {
     get_collection(pool, id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("koleksi {id} tidak ditemukan")))
 }
 
-async fn name_taken(pool: &MySqlPool, name: &str, exclude_id: Option<&str>) -> Result<bool, AppError> {
+async fn name_taken(pool: &SqlitePool, name: &str, exclude_id: Option<&str>) -> Result<bool, AppError> {
     let count: i64 = match exclude_id {
         Some(id) => {
             sqlx::query_scalar(
-                "SELECT CAST(COUNT(*) AS SIGNED) FROM collections WHERE name = ? AND id <> ?",
+                "SELECT COUNT(*) FROM collections WHERE name = ? AND id <> ?",
             )
             .bind(name)
             .bind(id)
@@ -84,7 +84,7 @@ async fn name_taken(pool: &MySqlPool, name: &str, exclude_id: Option<&str>) -> R
         }
         None => {
             sqlx::query_scalar(
-                "SELECT CAST(COUNT(*) AS SIGNED) FROM collections WHERE name = ?",
+                "SELECT COUNT(*) FROM collections WHERE name = ?",
             )
             .bind(name)
             .fetch_one(pool)
@@ -94,7 +94,7 @@ async fn name_taken(pool: &MySqlPool, name: &str, exclude_id: Option<&str>) -> R
     Ok(count > 0)
 }
 
-pub async fn create_collection(pool: &MySqlPool, raw_name: &str) -> Result<Collection, AppError> {
+pub async fn create_collection(pool: &SqlitePool, raw_name: &str) -> Result<Collection, AppError> {
     let name = clean_name(raw_name)?;
     if name_taken(pool, &name, None).await? {
         return Err(AppError::BadRequest(format!(
@@ -111,7 +111,7 @@ pub async fn create_collection(pool: &MySqlPool, raw_name: &str) -> Result<Colle
 }
 
 pub async fn rename_collection(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     id: &str,
     raw_name: &str,
 ) -> Result<Collection, AppError> {
@@ -130,7 +130,7 @@ pub async fn rename_collection(
     require_collection(pool, id).await
 }
 
-pub async fn delete_collection(pool: &MySqlPool, id: &str) -> Result<(), AppError> {
+pub async fn delete_collection(pool: &SqlitePool, id: &str) -> Result<(), AppError> {
     let result = sqlx::query("DELETE FROM collections WHERE id = ?")
         .bind(id)
         .execute(pool)
@@ -142,7 +142,7 @@ pub async fn delete_collection(pool: &MySqlPool, id: &str) -> Result<(), AppErro
 }
 
 pub async fn add_paper(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     collection_id: &str,
     paper_id: &str,
 ) -> Result<(), AppError> {
@@ -154,7 +154,7 @@ pub async fn add_paper(
     }
     sqlx::query(
         "INSERT INTO collection_papers (collection_id, paper_id) VALUES (?, ?) \
-         ON DUPLICATE KEY UPDATE added_at = added_at",
+         ON CONFLICT(collection_id, paper_id) DO NOTHING",
     )
     .bind(collection_id)
     .bind(paper_id)
@@ -164,7 +164,7 @@ pub async fn add_paper(
 }
 
 pub async fn remove_paper(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     collection_id: &str,
     paper_id: &str,
 ) -> Result<(), AppError> {
@@ -185,7 +185,7 @@ pub async fn remove_paper(
 }
 
 pub async fn list_collection_papers(
-    pool: &MySqlPool,
+    pool: &SqlitePool,
     collection_id: &str,
 ) -> Result<Vec<Paper>, AppError> {
     require_collection(pool, collection_id).await?;
@@ -380,38 +380,14 @@ pub async fn upload_pdf_to_collection(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
-    use std::str::FromStr;
-
-    async fn test_pool() -> Option<MySqlPool> {
-        let read = |key: &str| {
-            std::env::var(key)
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-        };
-        let url = read("DATABASE_URL").or_else(|| {
-            dotenvy::dotenv().ok();
-            read("DATABASE_URL")
-        })?;
-        let options = MySqlConnectOptions::from_str(&url)
-            .ok()?
-            .database("citeseek_test");
-        let pool = MySqlPoolOptions::new()
-            .max_connections(5)
-            .connect_with(options)
-            .await
-            .ok()?;
-        for statement in crate::db::SCHEMA {
-            sqlx::raw_sql(*statement).execute(&pool).await.ok()?;
-        }
-        Some(pool)
+    async fn test_pool() -> Option<SqlitePool> {
+        crate::db::test_pool().await.ok()
     }
 
     #[tokio::test]
     async fn collection_crud_and_membership_round_trip() {
         let Some(pool) = test_pool().await else {
-            eprintln!("tes koleksi dilewati: DATABASE_URL belum diisi");
+            eprintln!("tes koleksi dilewati: gagal membuat database SQLite");
             return;
         };
         let suffix = Uuid::new_v4().simple().to_string();

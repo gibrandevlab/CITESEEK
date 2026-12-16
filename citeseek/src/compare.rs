@@ -144,7 +144,7 @@ async fn progress(state: &AppState, job_id: &str, message: &str) {
 /// Validate that 2-8 unique papers belong to the collection, preserving the
 /// requested order.
 pub async fn validate_selection(
-    pool: &sqlx::MySqlPool,
+    pool: &sqlx::SqlitePool,
     collection_id: &str,
     paper_ids: &[String],
 ) -> Result<Vec<Paper>, AppError> {
@@ -518,31 +518,8 @@ mod tests {
         assert_eq!(row.data.nilai, "tidak disebutkan");
     }
 
-    async fn test_pool() -> Option<sqlx::MySqlPool> {
-        use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
-        use std::str::FromStr;
-        let read = |key: &str| {
-            std::env::var(key)
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-        };
-        let url = read("DATABASE_URL").or_else(|| {
-            dotenvy::dotenv().ok();
-            read("DATABASE_URL")
-        })?;
-        let options = MySqlConnectOptions::from_str(&url)
-            .ok()?
-            .database("citeseek_test");
-        let pool = MySqlPoolOptions::new()
-            .max_connections(5)
-            .connect_with(options)
-            .await
-            .ok()?;
-        for statement in crate::db::SCHEMA {
-            sqlx::raw_sql(*statement).execute(&pool).await.ok()?;
-        }
-        Some(pool)
+    async fn test_pool() -> Option<sqlx::SqlitePool> {
+        crate::db::test_pool().await.ok()
     }
 
     struct CompareLlmResponder;

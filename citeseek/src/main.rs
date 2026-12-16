@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 mod answer;
+mod ai;
 mod api;
 mod arxiv;
 mod chat;
@@ -51,12 +52,12 @@ use openalex::OpenAlexClient;
 use pubmed::PubMedClient;
 use semantic_scholar::SemanticScholarClient;
 use serde_json::json;
-use sqlx::MySqlPool;
+use sqlx::SqlitePool;
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
-    pub db: MySqlPool,
+    pub db: SqlitePool,
     pub openalex: OpenAlexClient,
     pub crossref: CrossrefClient,
     pub semantic_scholar: SemanticScholarClient,
@@ -71,7 +72,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn from_config(config: Config, db: MySqlPool) -> Result<Self, AppError> {
+    pub fn from_config(config: Config, db: SqlitePool) -> Result<Self, AppError> {
         std::fs::create_dir_all(&config.data_dir)?;
         let openalex = OpenAlexClient::new(
             &config.openalex_base_url,
@@ -98,8 +99,8 @@ impl AppState {
             &config.contact_email,
         )?;
         let doaj = DoajClient::new(&config.doaj_base_url, &config.contact_email)?;
-        let llm = LlmClient::from_config(&config)?;
-        let embed = EmbeddingClient::from_config(&config)?;
+        let llm = LlmClient::from_config(&config)?.with_db_pool(db.clone());
+        let embed = EmbeddingClient::from_config(&config)?.with_db_pool(db.clone());
         let converter = PdfConverter::new(config.python_bin.clone());
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
@@ -140,6 +141,17 @@ async fn history_page() -> Html<&'static str> {
     Html(include_str!("../static/riwayat.html"))
 }
 
+async fn settings_page() -> Html<&'static str> {
+    Html(include_str!("../static/settings.html"))
+}
+
+async fn logo() -> impl axum::response::IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "image/png")],
+        include_bytes!("../static/assets/logo.png").as_slice(),
+    )
+}
+
 async fn health() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok" }))
 }
@@ -150,6 +162,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/chat", get(chat_page))
         .route("/koleksi", get(collections_page))
         .route("/riwayat", get(history_page))
+        .route("/pengaturan-ai", get(settings_page))
+        .route("/logo.png", get(logo))
         .route("/api/health", get(health))
         .route("/api/search", post(api::start_search))
         .route("/api/jobs/{id}", get(api::get_job))
@@ -178,6 +192,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/history", get(api::list_history))
         .route("/api/export/citations", get(api::export_citations))
         .route("/api/papers/{id}/pdf", get(api::get_paper_pdf))
+        .merge(ai::routes())
         .layer(DefaultBodyLimit::max(60 * 1024 * 1024))
         .with_state(state)
 }
@@ -197,19 +212,33 @@ async fn main() -> anyhow::Result<()> {
             "variabel lingkungan belum diisi; fitur LLM tidak akan berjalan"
         );
     }
-    if config.database_url.is_empty() {
-        anyhow::bail!(
-            "DATABASE_URL belum diisi; isi .env dengan mysql://USER:PASSWORD@127.0.0.1:3306/citeseek"
-        );
-    }
-    let pool = db::init_db(&config.database_url).await?;
+    let database_path = std::path::Path::new(&config.data_dir).join("citeseek.db");
+    let pool = db::init_db(&database_path).await?;
     let bind_addr = config.bind_addr.clone();
     let app = build_router(AppState::from_config(config, pool)?);
-    let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
+    let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            let address: std::net::SocketAddr = bind_addr.parse()?;
+            let fallback = std::net::SocketAddr::new(address.ip(), 0);
+            tracing::warn!(%bind_addr, "port sedang digunakan; memilih port lokal kosong");
+            tokio::net::TcpListener::bind(fallback).await?
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let local_addr = listener.local_addr()?;
+    let host = if local_addr.ip().is_unspecified() {
+        "127.0.0.1".to_string()
+    } else {
+        local_addr.ip().to_string()
+    };
+    let url = format!("http://{host}:{}", local_addr.port());
     tracing::info!(
         engine_signature = ENGINE_SIGNATURE,
-        "CiteSeek berjalan di http://{bind_addr}"
+        "CiteSeek berjalan di {url}"
     );
+    println!("CiteSeek: {url}");
+    let _ = open::that(&url);
     axum::serve(listener, app).await?;
     Ok(())
 }

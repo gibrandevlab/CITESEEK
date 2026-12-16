@@ -1,3 +1,5 @@
+![CiteSeek Banner](citeseek/static/assets/banner.png)
+
 # CiteSeek
 
 CiteSeek adalah aplikasi pencarian literatur ilmiah dan tanya-jawab dengan
@@ -6,40 +8,17 @@ sumber terbuka, membaca PDF/abstrak, menjawab berdasarkan potongan teks, dan
 menampilkan nomor halaman untuk setiap sitasi. Paper bisa disimpan ke koleksi,
 diobrolkan, diekspor sitasinya, dan dibandingkan 2-8 sekaligus.
 
-Stack: Rust (axum, sqlx/MySQL 8), halaman HTML statis, Python untuk konversi
-PDF, dan server LLM/embedding yang kompatibel OpenAI (mis. Ollama).
+Stack: Rust (axum, sqlx/SQLite embedded), halaman HTML statis yang disertakan
+di binary, ekstraksi PDF native, dan endpoint LLM/embedding kompatibel OpenAI.
 
 ## Prasyarat
 
-- Rust (stable) + Cargo.
-- MySQL 8. Buat database `citeseek` dan `citeseek_test` sekali dengan
-  [`citeseek/sql/create_databases.sql`](citeseek/sql/create_databases.sql):
-
-  ```powershell
-  docker exec -i dev_mysql mysql -uroot -p < citeseek/sql/create_databases.sql
-  ```
-
-  Aplikasi tidak membuat database; ia membuat tabel sendiri saat mulai.
-- Python 3 untuk konversi PDF ke Markdown per halaman.
-
-## Setup Python
-
-```powershell
-cd citeseek
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-```
-
-`requirements.txt` memuat `pymupdf4llm==2.2`. Aplikasi memanggil
-`scripts/pdf_to_md.py` lewat proses Python; atur `PYTHON_BIN` bila interpreter
-bukan `python3` (di Windows, arahkan ke `.venv\Scripts\python.exe`).
-
-**Lisensi:** `pymupdf4llm` berlisensi **AGPL**. Artinya jika CiteSeek (atau
-layanan yang membungkusnya) didistribusikan atau disediakan sebagai layanan
-jaringan, kode sumber bagian yang terhubung dengan PyMuPDF beserta modifikasinya
-perlu tersedia sesuai AGPL. Untuk penggunaan internal/pribadi kewajiban ini
-lebih ringan, tetapi tetap ketahui batasannya sebelum mendistribusikan produk.
+- Pengguna Desktop: unduh binary rilis yang cocok untuk Windows, Linux, atau
+  macOS. Database SQLite dibuat otomatis pada `data/citeseek.db`; MySQL dan
+  Python tidak diperlukan.
+- Pengembangan: Rust stable + Cargo.
+- LLM dan embedding memerlukan provider HTTP OpenAI-compatible; bisa memakai
+  provider cloud atau server lokal seperti Ollama.
 
 ## Model AI: lokal atau cloud
 
@@ -63,26 +42,36 @@ sendiri.
   Biarkan `EMBED_BASE_URL=http://localhost:11434/v1` (default) dan atur
   `LLM_*` ke server OpenAI-compatible pilihan Anda.
 
-## Konfigurasi
+## Cara Menjalankan (Pengguna Umum / Desktop)
 
-Salin `citeseek/.env.example` menjadi `citeseek/.env`, lalu isi. Aplikasi
-menolak start tanpa `DATABASE_URL`. Jangan commit `.env` berisi rahasia.
+1. Unduh `citeseek.exe` dari halaman GitHub Releases (atau binary Linux/macOS
+   untuk sistem yang sesuai).
+2. Klik dua kali file aplikasi. CiteSeek membuat database lokal dan membuka
+   browser otomatis; jika port default `127.0.0.1:8787` sedang dipakai, aplikasi
+   memilih port lokal kosong dan mencetak URL di console.
+3. Buka menu **Pengaturan AI** di sidebar. Tambahkan provider dan API Key di
+   tab **Model LLM**, lalu tambahkan provider embedding di tab **Model
+   Embedding**. Gunakan **Tes Koneksi** untuk memeriksa endpoint dan model.
+4. Kembali ke halaman pencarian atau koleksi untuk mulai menggunakan CiteSeek.
 
-**Inti**
+## Konfigurasi Opsional
+
+Provider utama dan kumpulan key disimpan di database lokal. `.env` tidak wajib;
+variabel LLM/embedding lama hanya dipakai sebagai fallback jika belum ada
+provider di database. Jangan commit `.env` yang berisi rahasia.
 
 | Variabel | Keterangan |
 | --- | --- |
-| `DATABASE_URL` | Wajib. Koneksi MySQL ke database `citeseek`. |
-| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Server LLM kompatibel OpenAI. |
-| `OPENROUTER_API_KEYS` | Opsional, daftar key dipisah koma untuk rotasi; menggantikan key tunggal LLM/embedding. |
-| `EMBED_BASE_URL`, `EMBED_API_KEY`, `EMBED_MODEL` | Embedding; default `http://localhost:11434/v1`, `bge-m3`. |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Fallback LLM opsional. |
+| `OPENROUTER_API_KEYS` | Fallback key LLM/embedding opsional, dipisah koma. |
+| `EMBED_BASE_URL`, `EMBED_API_KEY`, `EMBED_MODEL` | Fallback embedding opsional. |
 | `CONTACT_EMAIL` | Email kontak untuk parameter polite-pool Crossref (`mailto`). |
 | `OPENALEX_API_KEY` | Opsional. |
 | `SEMANTIC_SCHOLAR_API_KEY` | Opsional; tanpa key laju dibatasi lebih ketat. |
 | `NCBI_API_KEY` | Opsional untuk PubMed (tanpa key 3 permintaan/detik, dengan key 10/detik). |
 | `DATA_DIR` | Penyimpanan PDF dan berkas; default `data`. |
-| `PYTHON_BIN` | Interpreter untuk `scripts/pdf_to_md.py`; default `python3`. |
-| `BIND_ADDR` | Alamat bind; default `127.0.0.1:8000`. |
+| `PYTHON_BIN` | Opsional, fallback ekstraksi PDF lama; default `python3`. |
+| `BIND_ADDR` | Alamat bind; default `127.0.0.1:8787`. |
 
 **Base URL sumber (opsional, untuk mirror/pengujian)**
 
@@ -98,12 +87,13 @@ cd citeseek
 cargo run
 ```
 
-Buka `http://127.0.0.1:8000`. Halaman:
+Saat dijalankan dari Cargo, URL lokal juga dibuka di browser. Halaman:
 
 - `/` — cari paper, salin PDF/abstrak, jawab dengan sitasi dan halaman.
 - `/koleksi` — simpan paper, unggah PDF, obrolan per koleksi, bandingkan.
 - `/chat` — tanya-jawab dalam koleksi dengan panel kutipan PDF.js.
 - `/riwayat` — riwayat pencarian/obrolan, jalankan ulang, ekspor sitasi.
+- `/pengaturan-ai` — pengaturan provider LLM dan embedding.
 
 Ekspor sitasi tersedia dalam APA, IEEE, dan BibTeX; perbandingan paper
 menghasilkan tabel dengan bukti halaman serta ekspor CSV/Markdown.

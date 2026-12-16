@@ -6,31 +6,62 @@
   <meta name="author" content="Afwan Gibran (gibrandevlab)">
   <meta name="generator" content="CiteSeek by gibrandevlab">
   <title>CiteSeek</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600&display=swap">
+  <link rel="icon" type="image/png" href="/logo.png">
+  <script>
+    (() => {
+      const saved = localStorage.getItem("citeseek-theme") || "system";
+      const resolved = saved === "system"
+        ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
+        : saved;
+      document.documentElement.dataset.theme = resolved;
+      document.documentElement.dataset.themeMode = saved;
+    })();
+  </script>
   <style>
 /* CiteSeek shared tokens + chrome.
    The backend embeds each HTML page with include_str!, so these rules are also
    inlined into each page. Keep this file and the inline copies in sync. */
 
-:root {
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #17181b;
   --surface: #202226;
+  --surface-hover: #272a30;
   --line: #34363b;
   --text: #e8e8e6;
   --muted: #9a9ca1;
   --accent: #2a8c92;
+  --accent-hover: #329ea5;
+  --accent-soft: rgba(42, 140, 146, 0.14);
+  --primary-fg: #0c0d0f;
   --danger: #c96a6a;
   --warning: #b99a5b;
+  --shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f7f5;
+  --surface: #ffffff;
+  --surface-hover: #f0f0ed;
+  --line: #e2e2dd;
+  --text: #18181b;
+  --muted: #66686e;
+  --accent: #1f7a80;
+  --accent-hover: #186469;
+  --accent-soft: rgba(31, 122, 128, 0.1);
+  --primary-fg: #ffffff;
+  --danger: #c44545;
+  --warning: #9e7b2f;
+  --shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
 }
 
 * { box-sizing: border-box; }
-html { color-scheme: dark; }
 body {
   margin: 0;
   min-height: 100dvh;
-  padding-left: 76px;
+  padding-left: 84px;
   background: var(--bg);
   color: var(--text);
   font-family: "Figtree", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -40,8 +71,8 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 h1, h2, h3, strong, b, th { font-weight: 600; }
-h1 { margin: 0; font-size: 1.75rem; letter-spacing: -0.01em; }
-h2 { margin: 2rem 0 0.75rem; font-size: 1rem; }
+h1 { margin: 0; font-size: 1.75rem; letter-spacing: -0.015em; }
+h2 { margin: 1.75rem 0 0.75rem; font-size: 1rem; }
 p { margin: 0 0 0.75rem; }
 a { color: var(--accent); text-decoration: none; word-break: break-word; }
 a:hover { text-decoration: underline; }
@@ -49,6 +80,13 @@ a:hover { text-decoration: underline; }
 button, input, select, textarea { font-family: inherit; font-size: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { opacity: 0.55; cursor: default; }
+code {
+  padding: 2px 6px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 0.84em;
+}
 .sr-only {
   position: absolute;
   width: 1px;
@@ -61,22 +99,24 @@ button:disabled { opacity: 0.55; cursor: default; }
   border: 0;
 }
 .muted { color: var(--muted); font-size: 0.86rem; }
-.row { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; }
+.row { display: flex; flex-wrap: wrap; gap: 0.5rem 0.85rem; align-items: center; }
 
 /* Left nav rail */
 .rail {
   position: fixed;
   inset: 0 auto 0 0;
-  width: 76px;
+  width: 84px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 6px;
-  padding: 16px 10px;
+  padding: 16px 8px;
   background: var(--surface);
   border-right: 1px solid var(--line);
   z-index: 20;
 }
+.rail-brand { display: grid; place-items: center; margin: 0 0 8px; padding: 5px; }
+.rail-brand img { width: 36px; height: 36px; object-fit: contain; }
 .rail-link {
   position: relative;
   display: flex;
@@ -84,21 +124,25 @@ button:disabled { opacity: 0.55; cursor: default; }
   align-items: center;
   gap: 5px;
   padding: 10px 4px 8px;
+  border: 0;
   border-radius: 10px;
+  background: transparent;
   color: var(--muted);
-  font-size: 0.7rem;
-  font-weight: 400;
+  font-size: 0.68rem;
+  font-weight: 500;
   line-height: 1.2;
+  text-align: center;
   text-decoration: none;
+  white-space: nowrap;
 }
-.rail-link svg { display: block; width: 20px; height: 20px; }
+.rail-link svg { display: block; width: 20px; height: 20px; flex-shrink: 0; }
 .rail-link:hover { color: var(--text); background: var(--bg); text-decoration: none; }
 .rail-link.active { color: var(--text); background: var(--bg); }
 .rail-link.active svg { color: var(--accent); }
 .rail-link.active::before {
   content: "";
   position: absolute;
-  left: -10px;
+  left: -8px;
   top: 12px;
   bottom: 12px;
   width: 3px;
@@ -106,6 +150,7 @@ button:disabled { opacity: 0.55; cursor: default; }
   background: var(--accent);
 }
 .rail-link:focus-visible { outline-offset: -2px; }
+.rail-theme { margin-top: auto; }
 
 @media (max-width: 699px) {
   body { padding-left: 0; padding-bottom: 72px; }
@@ -117,12 +162,15 @@ button:disabled { opacity: 0.55; cursor: default; }
     flex-direction: row;
     align-items: stretch;
     justify-content: space-between;
-    gap: 4px;
-    padding: 8px 10px;
+    gap: 2px;
+    padding: 8px 8px;
     border-right: 0;
     border-top: 1px solid var(--line);
   }
-  .rail-link { flex: 1; justify-content: center; padding: 6px 2px; }
+  .rail-brand { flex: 0 0 36px; margin: 0; padding: 2px; }
+  .rail-brand img { width: 28px; height: 28px; }
+  .rail-link { flex: 1; justify-content: center; padding: 6px 2px; font-size: 0.65rem; }
+  .rail-theme { margin-top: 0; }
   .rail-link.active::before {
     left: 20%;
     right: 20%;
@@ -146,26 +194,29 @@ button:disabled { opacity: 0.55; cursor: default; }
 }
 body.has-results .page { justify-content: flex-start; padding-top: 40px; }
 .search-head { text-align: center; margin-bottom: 1.75rem; }
-.search-head h1 { margin-bottom: 0.35rem; }
-.tagline { margin: 0; color: var(--muted); font-size: 0.95rem; }
+.search-head h1 { margin-bottom: 0.35rem; font-size: 2rem; }
+.tagline { margin: 0; color: var(--muted); font-size: 0.96rem; }
 body.has-results .search-head { text-align: left; margin-bottom: 1rem; }
+body.has-results .search-head h1 { font-size: 1.65rem; }
 
-/* Search composer */
+/* Search & Chat composer */
 .composer { margin: 0; }
 .composer-box {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px 14px 12px;
+  padding: 14px 16px 12px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 20px;
+  box-shadow: var(--shadow);
+  transition: border-color 0.15s ease;
 }
 .composer-box:focus-within { border-color: var(--accent); }
 .composer-box textarea {
   width: 100%;
-  min-height: 5.5rem;
-  padding: 2px 4px;
+  min-height: 5.2rem;
+  padding: 2px 2px;
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -176,7 +227,7 @@ body.has-results .search-head { text-align: left; margin-bottom: 1rem; }
   outline: none;
 }
 .composer-box textarea::placeholder { color: var(--muted); }
-body.has-results .composer-box textarea { min-height: 3.5rem; }
+body.has-results .composer-box textarea { min-height: 3.4rem; }
 .composer-bar {
   display: flex;
   flex-wrap: wrap;
@@ -210,21 +261,51 @@ body.has-results .composer-box textarea { min-height: 3.5rem; }
   background: var(--accent);
   border: 1px solid var(--accent);
   border-radius: 10px;
-  color: #0c0d0f;
-  font-size: 0.9rem;
+  color: var(--primary-fg);
+  font-size: 0.88rem;
   font-weight: 600;
   line-height: 1.2;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
-.primary:hover { background: #2f9aa1; border-color: #2f9aa1; }
+.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .status-line { min-height: 1.2rem; padding: 8px 4px 0; }
+
+/* Suggestion chips */
+.prompt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 0.75rem;
+}
+body.has-results .prompt-chips { display: none; }
+.chip {
+  padding: 7px 13px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.35;
+  text-align: left;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--surface-hover);
+}
 
 /* Messages */
 .error {
   margin: 1rem 0 0;
   padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
   border-left: 3px solid var(--danger);
+  border-radius: 8px;
   color: var(--text);
-  font-size: 0.92rem;
+  font-size: 0.9rem;
   line-height: 1.5;
   overflow-wrap: anywhere;
   white-space: normal;
@@ -232,7 +313,7 @@ body.has-results .composer-box textarea { min-height: 3.5rem; }
 .error:empty { display: none; }
 .warnings {
   margin-top: 1rem;
-  padding: 2px 0 2px 12px;
+  padding: 4px 0 4px 12px;
   border-left: 3px solid var(--warning);
   color: var(--muted);
   font-size: 0.86rem;
@@ -243,7 +324,7 @@ body.has-results .composer-box textarea { min-height: 3.5rem; }
 /* Results */
 #result { margin-top: 1.25rem; }
 pre.answer {
-  max-width: 70ch;
+  max-width: 72ch;
   margin: 0;
   padding: 0;
   background: transparent;
@@ -251,7 +332,7 @@ pre.answer {
   color: var(--text);
   font-family: inherit;
   font-size: 1rem;
-  line-height: 1.7;
+  line-height: 1.72;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -273,17 +354,18 @@ pre.answer {
 .badge {
   display: inline-block;
   margin-right: 6px;
-  padding: 1px 8px;
+  padding: 2px 9px;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--muted);
-  font-size: 0.72rem;
-  line-height: 1.5;
+  font-size: 0.74rem;
+  line-height: 1.45;
 }
 .citation {
   margin: 0;
   padding: 4px 10px;
-  background: transparent;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 8px;
   color: var(--text);
@@ -292,23 +374,26 @@ pre.answer {
 }
 .citation:hover { border-color: var(--accent); }
 select {
-  padding: 6px 8px;
-  background: var(--bg);
+  padding: 7px 10px;
+  background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 9px;
   color: var(--text);
-  font-size: 0.85rem;
+  font-size: 0.86rem;
 }
-button:not(.primary):not(.citation) {
-  padding: 6px 12px;
-  background: transparent;
+button:not(.primary):not(.citation):not(.chip):not(.rail-link) {
+  padding: 7px 12px;
+  background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 9px;
   color: var(--text);
   font-size: 0.85rem;
   line-height: 1.4;
 }
-button:not(.primary):not(.citation):hover { border-color: var(--accent); }
+button:not(.primary):not(.citation):not(.chip):not(.rail-link):hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+}
 details { margin-top: 0.5rem; }
 summary { cursor: pointer; color: var(--muted); font-size: 0.86rem; }
 details p { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
@@ -325,6 +410,7 @@ details p { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.88rem; overflo
   background: var(--surface);
   color: var(--text);
   border-left: 1px solid var(--line);
+  box-shadow: var(--shadow);
   z-index: 30;
 }
 #quote-panel[hidden] { display: none; }
@@ -332,45 +418,6 @@ details p { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.88rem; overflo
 .panel-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 0.75rem; }
 .panel-header strong { overflow-wrap: anywhere; }
 #quote-text { max-width: none; }
-
-/* Document pages (Chat, Koleksi, Riwayat) */
-.page.page-doc {
-  width: min(900px, calc(100% - 48px));
-  justify-content: flex-start;
-  padding: 40px 0;
-}
-.page-head { margin-bottom: 1.5rem; }
-.page-head h1 { margin-bottom: 0.35rem; }
-.page-head p { margin: 0; max-width: 70ch; color: var(--muted); font-size: 0.95rem; }
-
-.panel-form {
-  margin: 0 0 1.5rem;
-  padding: 1rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-}
-.stack-form { display: grid; gap: 0.7rem; }
-form.panel-form > strong { font-size: 0.95rem; }
-form.panel-form label { color: var(--muted); font-size: 0.82rem; }
-
-input[type="text"], input[type="number"], input[type="file"], textarea {
-  padding: 7px 9px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--text);
-  font-size: 0.86rem;
-}
-textarea { width: 100%; min-height: 5rem; line-height: 1.5; resize: vertical; }
-input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
-.row label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 0.82rem;
-}
 
 .card {
   padding: 1rem 0;
@@ -386,22 +433,12 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
   overflow-wrap: anywhere;
 }
 .card > .row { margin-top: 0.5rem; }
-
-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
-th, td {
-  padding: 0.55rem 0.6rem;
-  border-bottom: 1px solid var(--line);
-  text-align: left;
-  vertical-align: top;
-  overflow-wrap: anywhere;
-}
-th { color: var(--muted); font-weight: 600; }
-#compare-table { overflow-x: auto; }
 section { margin-top: 1.25rem; }
   </style>
 </head>
 <body>
   <nav class="rail" aria-label="Navigasi utama">
+    <a href="/" class="rail-brand" aria-label="CiteSeek"><img src="/logo.png" alt="CiteSeek"></a>
     <a href="/" class="rail-link active" aria-current="page">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><line x1="16.5" y1="16.5" x2="21" y2="21"></line></svg>
       <span>Cari</span>
@@ -418,20 +455,28 @@ section { margin-top: 1.25rem; }
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15.5 14"></polyline></svg>
       <span>Riwayat</span>
     </a>
+    <a href="/pengaturan-ai" class="rail-link">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.6 2.77-.08-.02a1.7 1.7 0 0 0-1.8.72l-.04.07h-3.2l-.04-.07a1.7 1.7 0 0 0-1.8-.72l-.08.02-1.6-2.77.06-.06A1.7 1.7 0 0 0 10 15l-.07-.04v-3.2L10 11.7a1.7 1.7 0 0 0-.34-1.88L9.6 9.76l1.6-2.77.08.02a1.7 1.7 0 0 0 1.8-.72l.04-.07h3.2l.04.07a1.7 1.7 0 0 0 1.8.72l.08-.02 1.6 2.77-.06.06A1.7 1.7 0 0 0 19.4 11.7l.07.04v3.2z"></path></svg>
+      <span>Pengaturan AI</span>
+    </a>
+    <button type="button" id="theme-toggle" class="rail-link rail-theme" title="Ganti tampilan (Gelap / Terang / Sistem)">
+      <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"></svg>
+      <span id="theme-label">Sistem</span>
+    </button>
   </nav>
   <main class="page">
     <header class="search-head">
       <h1>CiteSeek</h1>
-      <p class="tagline">Pertanyaan riset dengan jawaban yang bersitasi.</p>
+      <p class="tagline">Uji argumenmu dengan bukti artikel ilmiah.</p>
     </header>
     <form id="search-form" class="composer">
-      <label class="sr-only" for="question">Pertanyaan</label>
+      <label class="sr-only" for="question">Pertanyaan atau argumen</label>
       <div class="composer-box">
-        <textarea id="question" required placeholder="Contoh: Bagaimana pengaruh kafein terhadap memori kerja?"></textarea>
+        <textarea id="question" required placeholder="Tulis hipotesis, pendapat, atau pertanyaan riset..."></textarea>
         <div class="composer-bar">
           <div class="filters">
-            <label>Dari tahun <input type="number" id="year-from" min="1800" max="2200"></label>
-            <label>Sampai tahun <input type="number" id="year-to" min="1800" max="2200"></label>
+            <label>Dari <input type="number" id="year-from" min="1800" max="2200" placeholder="2018"></label>
+            <label>Sampai <input type="number" id="year-to" min="1800" max="2200" placeholder="2026"></label>
             <label><input type="checkbox" id="journal-only"> Hanya jurnal</label>
             <label><input type="checkbox" id="pdf-available"> PDF tersedia</label>
           </div>
@@ -440,6 +485,11 @@ section { margin-top: 1.25rem; }
       </div>
       <div class="status-line"><span id="progress" class="muted"></span></div>
     </form>
+    <div class="prompt-chips" id="prompt-chips">
+      <button type="button" class="chip">Apakah kafein terbukti meningkatkan memori kerja jangka pendek?</button>
+      <button type="button" class="chip">Dampak penggunaan AI generatif terhadap kemampuan berpikir kritis mahasiswa</button>
+      <button type="button" class="chip">Efektivitas metode RAG dalam menekan halusinasi LLM</button>
+    </div>
     <p id="error" class="error" role="alert"></p>
     <section id="result" hidden>
       <h2>Jawaban</h2>
@@ -469,7 +519,44 @@ section { margin-top: 1.25rem; }
     }
   </script>
   <script>
+    /* Theme manager */
+    (() => {
+      const modes = ["system", "light", "dark"];
+      const labels = { system: "Sistem", light: "Terang", dark: "Gelap" };
+      const icons = {
+        system: '<rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line>',
+        light: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>',
+        dark: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>'
+      };
+      const mq = window.matchMedia("(prefers-color-scheme: light)");
+      const btn = document.getElementById("theme-toggle");
+      const iconEl = document.getElementById("theme-icon");
+      const labelEl = document.getElementById("theme-label");
+
+      function applyTheme(mode) {
+        const resolved = mode === "system" ? (mq.matches ? "light" : "dark") : mode;
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.dataset.themeMode = mode;
+        localStorage.setItem("citeseek-theme", mode);
+        if (iconEl) iconEl.innerHTML = icons[mode];
+        if (labelEl) labelEl.textContent = labels[mode];
+      }
+
+      applyTheme(localStorage.getItem("citeseek-theme") || "system");
+      mq.addEventListener("change", () => {
+        if ((localStorage.getItem("citeseek-theme") || "system") === "system") applyTheme("system");
+      });
+      if (btn) {
+        btn.addEventListener("click", () => {
+          const current = localStorage.getItem("citeseek-theme") || "system";
+          const next = modes[(modes.indexOf(current) + 1) % modes.length];
+          applyTheme(next);
+        });
+      }
+    })();
+
     const form = document.getElementById("search-form");
+    const questionEl = document.getElementById("question");
     const submitButton = document.getElementById("submit-button");
     const progressEl = document.getElementById("progress");
     const errorEl = document.getElementById("error");
@@ -486,6 +573,13 @@ section { margin-top: 1.25rem; }
     const quoteCanvas = document.getElementById("quote-canvas");
     let collections = [];
     let quoteToken = 0;
+
+    document.querySelectorAll("#prompt-chips .chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        questionEl.value = chip.textContent;
+        questionEl.focus();
+      });
+    });
 
     function clear(node) {
       while (node.firstChild) node.removeChild(node.firstChild);
@@ -525,8 +619,16 @@ section { margin-top: 1.25rem; }
 
     function fillCollectionSelect(select) {
       clear(select);
+      const placeholder = el("option", "Pilih koleksi...");
+      placeholder.value = "";
+      placeholder.disabled = true;
+      placeholder.selected = collections.length === 0;
+      select.appendChild(placeholder);
+
       for (const collection of collections) addCollectionOption(select, collection);
-      const newOption = el("option", "Koleksi baruâ€¦");
+      if (collections.length > 0) select.value = collections[0].id;
+
+      const newOption = el("option", "+ Koleksi baru...");
       newOption.value = "__new__";
       select.appendChild(newOption);
     }
@@ -539,9 +641,16 @@ section { margin-top: 1.25rem; }
     }
 
     async function resolveCollection(select) {
-      if (select.value !== "__new__") return select.value || null;
+      if (!select.value) {
+        select.focus();
+        throw new Error("Pilih koleksi tujuan terlebih dahulu.");
+      }
+      if (select.value !== "__new__") return select.value;
       const name = window.prompt("Nama koleksi baru:");
-      if (!name || !name.trim()) return null;
+      if (!name || !name.trim()) {
+        select.value = collections.length > 0 ? collections[0].id : "";
+        return null;
+      }
       const response = await fetch("/api/collections", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -592,7 +701,7 @@ section { margin-top: 1.25rem; }
         quoteMessage.textContent = "Pemuat PDF.js tidak tersedia; periksa koneksi ke CDN.";
         return;
       }
-      quoteMessage.textContent = "Memuat PDFâ€¦";
+      quoteMessage.textContent = "Memuat PDF...";
       try {
         const pdf = await window.pdfjsLib.getDocument(
           "/api/papers/" + encodeURIComponent(paper.id) + "/pdf"
@@ -626,7 +735,7 @@ section { margin-top: 1.25rem; }
         card.appendChild(el("strong", paper.title || "(tanpa judul)"));
         const meta = [paper.journal, paper.year, paper.doi ? "DOI: " + paper.doi : null]
           .filter(Boolean)
-          .join(" Â· ");
+          .join(" · ");
         if (meta) card.appendChild(el("div", meta, "muted"));
         const citations = el("div", null, "row");
         for (const citation of group.citations || []) {
@@ -659,7 +768,7 @@ section { margin-top: 1.25rem; }
         if (paper.is_preprint) card.appendChild(el("span", "preprint", "badge"));
         if (paper.abstract_only) card.appendChild(el("span", "hanya abstrak", "badge"));
         card.appendChild(el("div", (paper.authors || []).join(", "), "muted"));
-        const meta = [paper.journal, paper.year].filter(Boolean).join(" Â· ");
+        const meta = [paper.journal, paper.year].filter(Boolean).join(" · ");
         if (meta) card.appendChild(el("div", meta, "muted"));
         const links = el("div");
         if (paper.doi) {
@@ -704,11 +813,14 @@ section { margin-top: 1.25rem; }
           save.type = "button";
           save.addEventListener("click", async () => {
             save.disabled = true;
-            status.textContent = "Menyimpanâ€¦";
+            status.textContent = "Menyimpan...";
             status.className = "muted";
             try {
               const collectionId = await resolveCollection(select);
-              if (!collectionId) return;
+              if (!collectionId) {
+                status.textContent = "";
+                return;
+              }
               const response = await fetch(
                 "/api/collections/" + encodeURIComponent(collectionId) + "/papers",
                 {
@@ -719,7 +831,7 @@ section { margin-top: 1.25rem; }
               );
               const data = await response.json();
               if (!response.ok) throw new Error(data.error || "Gagal menyimpan paper.");
-              status.textContent = "Tersimpan di koleksi.";
+              status.textContent = "Tersimpan.";
             } catch (err) {
               status.className = "error";
               status.textContent = err instanceof Error ? err.message : String(err);
@@ -740,11 +852,14 @@ section { margin-top: 1.25rem; }
             const file = fileInput.files && fileInput.files[0];
             if (!file) return;
             upload.disabled = true;
-            status.textContent = "Mengunggahâ€¦";
+            status.textContent = "Mengunggah...";
             status.className = "muted";
             try {
               const collectionId = await resolveCollection(select);
-              if (!collectionId) return;
+              if (!collectionId) {
+                status.textContent = "";
+                return;
+              }
               const data = new FormData();
               data.append("file", file);
               data.append("paper", JSON.stringify(paper));
@@ -754,7 +869,7 @@ section { margin-top: 1.25rem; }
               );
               const result = await response.json();
               if (!response.ok) throw new Error(result.error || "Gagal mengunggah PDF.");
-              status.textContent = "PDF tersimpan di koleksi.";
+              status.textContent = "PDF tersimpan.";
             } catch (err) {
               status.className = "error";
               status.textContent = err instanceof Error ? err.message : String(err);
@@ -816,10 +931,10 @@ section { margin-top: 1.25rem; }
       errorEl.textContent = "";
       resultEl.hidden = true;
       document.body.classList.remove("has-results");
-      progressEl.textContent = "Mengirim pertanyaanâ€¦";
+      progressEl.textContent = "Mencari referensi...";
       submitButton.disabled = true;
       try {
-        const question = document.getElementById("question").value;
+        const question = questionEl.value;
         const payload = {
           question,
           filters: {
