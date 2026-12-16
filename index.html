@@ -7,43 +7,39 @@
   <meta name="description" content="CiteSeek mencari, membaca, dan menanyai literatur ilmiah dengan jawaban yang dapat ditelusuri hingga nomor halaman sumber.">
   <style>
     :root {
-      --bg: #f8fafc;
+      --bg-top: #f3f4fc;
+      --bg-mid: #f8f9fc;
+      --bg-bottom: #383942;
       --surface: #ffffff;
-      --surface-muted: #f1f5f9;
-      --text: #0f172a;
-      --text-muted: #475569;
-      --border: #e2e8f0;
-      --primary: #1d4ed8;
-      --primary-hover: #1e40af;
-      --primary-soft: #eff6ff;
-      --accent-border: #bfdbfe;
-      --warn-bg: #fffbeb;
-      --warn-border: #fde68a;
-      --warn-text: #92400e;
-      --radius-lg: 16px;
-      --radius-md: 10px;
-      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
-      --shadow-md: 0 8px 24px -4px rgba(15, 23, 42, 0.08);
-      --container: 1040px;
+      --surface-subtle: #f4f4f6;
+      --text: #0a0a0c;
+      --text-muted: #52525b;
+      --text-faint: #71717a;
+      --border: #e4e4e7;
+      --btn-primary-bg: #0a0a0c;
+      --btn-primary-text: #ffffff;
+      --btn-primary-hover: #27272a;
+      --btn-sec-bg: rgba(0, 0, 0, 0.045);
+      --btn-sec-hover: rgba(0, 0, 0, 0.09);
+      --container: 960px;
     }
 
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #0b1120;
-        --surface: #111827;
-        --surface-muted: #1e293b;
-        --text: #f1f5f9;
-        --text-muted: #94a3b8;
-        --border: #1e293b;
-        --primary: #3b82f6;
-        --primary-hover: #60a5fa;
-        --primary-soft: rgba(59, 130, 246, 0.14);
-        --accent-border: rgba(59, 130, 246, 0.35);
-        --warn-bg: rgba(245, 158, 11, 0.12);
-        --warn-border: rgba(245, 158, 11, 0.3);
-        --warn-text: #fcd34d;
-        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-        --shadow-md: 0 10px 28px -4px rgba(0, 0, 0, 0.45);
+        --bg-top: #0f111a;
+        --bg-mid: #09090b;
+        --bg-bottom: #000000;
+        --surface: #121215;
+        --surface-subtle: #18181b;
+        --text: #fafafa;
+        --text-muted: #a1a1aa;
+        --text-faint: #71717a;
+        --border: #27272a;
+        --btn-primary-bg: #fafafa;
+        --btn-primary-text: #09090b;
+        --btn-primary-hover: #e4e4e7;
+        --btn-sec-bg: rgba(255, 255, 255, 0.08);
+        --btn-sec-hover: rgba(255, 255, 255, 0.14);
       }
     }
 
@@ -53,16 +49,17 @@
 
     html {
       scroll-behavior: smooth;
-      -webkit-text-size-adjust: 100%;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
     }
 
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-      background-color: var(--bg);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background-color: var(--bg-mid);
       color: var(--text);
-      line-height: 1.65;
-      font-size: clamp(0.95rem, 0.9rem + 0.25vw, 1.05rem);
+      line-height: 1.6;
+      font-size: 16px;
       overflow-x: hidden;
     }
 
@@ -70,310 +67,330 @@
       width: 100%;
       max-width: var(--container);
       margin-inline: auto;
-      padding-inline: clamp(1rem, 4vw, 2rem);
+      padding-inline: clamp(1.25rem, 5vw, 2.5rem);
     }
 
-    /* Header & Navigasi */
+    /* Minimal Top Navigation */
     header {
       position: sticky;
       top: 0;
       z-index: 50;
-      background: color-mix(in srgb, var(--surface) 88%, transparent);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      border-bottom: 1px solid var(--border);
+      background: color-mix(in srgb, var(--bg-top) 82%, transparent);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
     }
 
     .nav-inner {
+      max-width: 1200px;
+      margin-inline: auto;
+      padding: 1rem clamp(1.25rem, 4vw, 2.5rem);
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 0.75rem 1.5rem;
-      min-height: 64px;
-      padding-block: 0.65rem;
+      gap: 1rem;
+    }
+
+    .nav-left {
+      display: flex;
+      align-items: center;
+      gap: 2.25rem;
     }
 
     .brand {
       margin: 0;
-      font-weight: 800;
-      font-size: 1.2rem;
+      font-weight: 700;
+      font-size: 1.05rem;
       letter-spacing: -0.02em;
-      display: inline-flex;
-      align-items: center;
-      gap: 0.55rem;
       color: var(--text);
-    }
-
-    .brand-dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: var(--primary);
-      display: inline-block;
-      box-shadow: 0 0 0 4px var(--primary-soft);
+      text-decoration: none;
     }
 
     nav {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
-      gap: 0.35rem 1.25rem;
+      gap: 1.5rem;
     }
 
     nav a {
       text-decoration: none;
       color: var(--text-muted);
-      font-weight: 500;
-      font-size: 0.92rem;
-      padding: 0.35rem 0.5rem;
-      border-radius: 6px;
-      transition: color 0.15s ease, background-color 0.15s ease;
+      font-size: 0.875rem;
+      font-weight: 450;
+      transition: color 0.15s ease;
     }
 
-    nav a:hover,
-    nav a:focus-visible {
-      color: var(--primary);
-      background-color: var(--primary-soft);
-      outline: none;
+    nav a:hover {
+      color: var(--text);
     }
 
-    /* Hero Section */
-    .hero {
-      padding-block: clamp(2.75rem, 7vw, 5.25rem) clamp(2.25rem, 5vw, 3.75rem);
-      border-bottom: 1px solid var(--border);
-      background:
-        radial-gradient(circle at 85% 15%, var(--primary-soft), transparent 45%),
-        var(--bg);
-    }
-
-    .hero-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.45rem;
-      padding: 0.35rem 0.85rem;
-      margin: 0 0 1.25rem;
-      border-radius: 999px;
-      background-color: var(--primary-soft);
-      border: 1px solid var(--accent-border);
-      color: var(--primary);
-      font-size: 0.85rem;
-      font-weight: 600;
-    }
-
-    .hero h1 {
-      margin: 0 0 0.65rem;
-      font-size: clamp(2.2rem, 5vw, 3.5rem);
-      font-weight: 800;
-      letter-spacing: -0.03em;
-      line-height: 1.12;
-    }
-
-    .hero-tagline {
-      margin: 0 0 1.75rem;
-      font-size: clamp(1.1rem, 2.2vw, 1.4rem);
-      color: var(--text-muted);
-      max-width: 56ch;
-      line-height: 1.45;
-    }
-
-    .hero-actions {
+    .nav-actions {
       display: flex;
-      flex-wrap: wrap;
-      gap: 0.85rem;
-      margin: 0 0 1.35rem;
+      align-items: center;
+      gap: 0.6rem;
     }
 
-    .btn {
+    .pill-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 0.5rem;
-      padding: 0.8rem 1.35rem;
-      border-radius: var(--radius-md);
-      font-weight: 600;
-      font-size: 0.95rem;
+      gap: 0.4rem;
+      padding: 0.5rem 1.05rem;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 500;
       text-decoration: none;
-      transition: transform 0.12s ease, background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+      transition: background-color 0.15s ease, transform 0.12s ease;
     }
 
-    .btn:active {
-      transform: translateY(1px);
+    .pill-btn:active {
+      transform: scale(0.98);
     }
 
-    .btn-primary {
-      background-color: var(--primary);
-      color: #ffffff;
-      box-shadow: var(--shadow-sm);
-    }
-
-    .btn-primary:hover,
-    .btn-primary:focus-visible {
-      background-color: var(--primary-hover);
-      box-shadow: var(--shadow-md);
-      outline: none;
-    }
-
-    .btn-secondary {
-      background-color: var(--surface);
+    .pill-ghost {
+      background: var(--btn-sec-bg);
       color: var(--text);
-      border: 1px solid var(--border);
     }
 
-    .btn-secondary:hover,
-    .btn-secondary:focus-visible {
-      border-color: var(--primary);
-      color: var(--primary);
-      outline: none;
+    .pill-ghost:hover {
+      background: var(--btn-sec-hover);
+    }
+
+    .pill-solid {
+      background: var(--btn-primary-bg);
+      color: var(--btn-primary-text);
+    }
+
+    .pill-solid:hover {
+      background: var(--btn-primary-hover);
+    }
+
+    /* Atmospheric Hero Section */
+    .hero-wrapper {
+      background: linear-gradient(
+        180deg,
+        var(--bg-top) 0%,
+        color-mix(in srgb, var(--bg-top) 75%, var(--bg-bottom)) 68%,
+        var(--bg-bottom) 100%
+      );
+      padding-top: clamp(3.5rem, 9vh, 6rem);
+      padding-bottom: clamp(4.5rem, 11vh, 7.5rem);
+      text-align: center;
+    }
+
+    .app-icon {
+      width: 68px;
+      height: 68px;
+      margin: 0 auto 1.75rem;
+      border-radius: 18px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      box-shadow: 0 10px 30px -8px rgba(0, 0, 0, 0.12);
+      display: grid;
+      place-items: center;
+      color: var(--text);
+    }
+
+    .hero h1 {
+      margin: 0 auto 0.9rem;
+      font-size: clamp(2.5rem, 6vw, 4.25rem);
+      font-weight: 600;
+      letter-spacing: -0.035em;
+      line-height: 1.08;
+      max-width: 16ch;
+    }
+
+    .hero-subtitle {
+      margin: 0 auto 2.25rem;
+      font-size: clamp(1rem, 1.5vw, 1.15rem);
+      color: var(--text-muted);
+      max-width: 48ch;
+      line-height: 1.55;
+      font-weight: 400;
+    }
+
+    .hero-cta {
+      display: inline-flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
+    }
+
+    .hero-cta .pill-btn {
+      padding: 0.75rem 1.5rem;
+      font-size: 0.925rem;
     }
 
     .hero-meta {
       margin: 0;
-      font-size: 0.86rem;
+      font-size: 0.8rem;
       color: var(--text-muted);
+      opacity: 0.85;
     }
 
-    /* Main Content Sections */
-    main section + section {
-      padding-block: clamp(2.5rem, 6vw, 4rem);
+    /* Data Sources Strip (Inspired by Trusted By strip) */
+    .sources-strip {
+      margin-top: clamp(4rem, 9vh, 6rem);
     }
 
-    .section-block {
-      margin-bottom: clamp(2.5rem, 5vw, 3.75rem);
-    }
-
-    .section-block:last-child {
-      margin-bottom: 0;
-    }
-
-    h2 {
-      margin: 0 0 1rem;
-      font-size: clamp(1.35rem, 2.5vw, 1.8rem);
-      font-weight: 750;
-      letter-spacing: -0.02em;
-      line-height: 1.25;
-    }
-
-    .lead-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      padding: clamp(1.25rem, 3vw, 2rem);
-      box-shadow: var(--shadow-sm);
-    }
-
-    .lead-card p {
-      margin: 0;
-      color: var(--text-muted);
-      font-size: clamp(0.98rem, 1.1vw, 1.08rem);
-    }
-
-    /* Feature Grid */
-    .feature-grid {
-      list-style: none;
-      margin: 1.25rem 0 0;
-      padding: 0;
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr));
-      gap: 1rem;
-    }
-
-    .feature-grid li {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-md);
-      padding: 1.25rem;
-      box-shadow: var(--shadow-sm);
-      color: var(--text-muted);
-      font-size: 0.94rem;
-      transition: border-color 0.15s ease, transform 0.15s ease;
-    }
-
-    .feature-grid li:hover {
-      border-color: var(--accent-border);
-      transform: translateY(-2px);
-    }
-
-    .feature-grid li strong {
-      display: block;
+    .sources-label {
+      margin: 0 0 1.35rem;
+      font-size: 0.82rem;
+      font-weight: 500;
       color: var(--text);
-      font-size: 1rem;
-      margin-bottom: 0.35rem;
+      opacity: 0.85;
     }
 
-    /* Limitations Box */
-    .notice-box {
-      background: var(--warn-bg);
-      border: 1px solid var(--warn-border);
-      border-radius: var(--radius-lg);
-      padding: clamp(1.25rem, 3vw, 1.75rem);
-    }
-
-    .notice-box h2 {
-      color: var(--warn-text);
-      font-size: clamp(1.15rem, 2vw, 1.4rem);
-      margin-bottom: 0.75rem;
-    }
-
-    .notice-box ul {
-      margin: 0;
-      padding-left: 1.25rem;
-      color: var(--text);
-      display: grid;
-      gap: 0.5rem;
-      font-size: 0.94rem;
-    }
-
-    /* Steps List */
-    .steps-list {
-      list-style: none;
-      margin: 1.25rem 0 0;
-      padding: 0;
-      counter-reset: step-counter;
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
-      gap: 1rem;
-    }
-
-    .steps-list li {
-      counter-increment: step-counter;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-md);
-      padding: 1.25rem;
-      position: relative;
+    .sources-list {
       display: flex;
-      flex-direction: column;
-      gap: 0.65rem;
-      font-size: 0.95rem;
-      color: var(--text-muted);
-      box-shadow: var(--shadow-sm);
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: center;
+      gap: 1.25rem 2.75rem;
+      list-style: none;
+      margin: 0;
+      padding: 0;
     }
 
-    .steps-list li::before {
-      content: "Langkah " counter(step-counter);
-      display: inline-block;
-      align-self: flex-start;
-      padding: 0.2rem 0.6rem;
-      border-radius: 6px;
-      background: var(--primary-soft);
-      color: var(--primary);
+    .sources-list li {
       font-weight: 700;
-      font-size: 0.78rem;
-      letter-spacing: 0.02em;
-      text-transform: uppercase;
-    }
-
-    .steps-list li strong {
+      font-size: 1.05rem;
+      letter-spacing: -0.02em;
       color: var(--text);
+      opacity: 0.88;
     }
 
-    /* Footer */
+    /* Dark Transition Header */
+    .transition-heading {
+      margin-top: clamp(4.5rem, 10vh, 7rem);
+      margin-bottom: 0;
+      font-size: clamp(1.85rem, 4vw, 2.75rem);
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      color: #ffffff;
+    }
+
+    /* Clean Content Sections */
+    main {
+      background: var(--bg-mid);
+    }
+
+    .section {
+      padding-block: clamp(4rem, 8vh, 6rem);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .section:last-of-type {
+      border-bottom: none;
+    }
+
+    .section-header {
+      text-align: center;
+      max-width: 56ch;
+      margin: 0 auto clamp(2.5rem, 5vh, 3.75rem);
+    }
+
+    .section-header h2 {
+      margin: 0 0 0.75rem;
+      font-size: clamp(1.6rem, 3vw, 2.15rem);
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      line-height: 1.2;
+    }
+
+    .section-header p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 1rem;
+    }
+
+    /* Minimal Grid without heavy borders */
+    .clean-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+      gap: 2.25rem 2.5rem;
+    }
+
+    .clean-item h3 {
+      margin: 0 0 0.45rem;
+      font-size: 1.02rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .clean-item p {
+      margin: 0;
+      font-size: 0.92rem;
+      color: var(--text-muted);
+      line-height: 1.6;
+    }
+
+    /* Three Steps Minimal */
+    .steps-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+      gap: 2rem;
+      counter-reset: step;
+    }
+
+    .step-item {
+      counter-increment: step;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--border);
+    }
+
+    .step-item::before {
+      content: "0" counter(step);
+      display: block;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text-faint);
+      margin-bottom: 0.65rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .step-item h3 {
+      margin: 0 0 0.4rem;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .step-item p {
+      margin: 0;
+      font-size: 0.92rem;
+      color: var(--text-muted);
+    }
+
+    /* Subtle Scope & Limitations */
+    .notes-wrap {
+      max-width: 68ch;
+      margin-inline: auto;
+      background: var(--surface-subtle);
+      border-radius: 20px;
+      padding: clamp(1.5rem, 4vw, 2.25rem);
+    }
+
+    .notes-wrap h3 {
+      margin: 0 0 1rem;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .notes-list {
+      margin: 0;
+      padding-left: 1.15rem;
+      display: grid;
+      gap: 0.55rem;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+
+    /* Minimal Footer */
     footer {
       border-top: 1px solid var(--border);
-      background: var(--surface);
-      padding-block: 2rem;
-      margin-top: 1rem;
+      padding-block: 2.5rem;
+      font-size: 0.84rem;
+      color: var(--text-faint);
     }
 
     .footer-inner {
@@ -382,8 +399,6 @@
       align-items: center;
       justify-content: space-between;
       gap: 1rem 2rem;
-      font-size: 0.88rem;
-      color: var(--text-muted);
     }
 
     .footer-inner p {
@@ -393,106 +408,163 @@
     .footer-links {
       display: flex;
       flex-wrap: wrap;
-      gap: 0.5rem 1.25rem;
+      gap: 1.5rem;
     }
 
     .footer-links a {
       color: var(--text-muted);
       text-decoration: none;
-      font-weight: 500;
+      transition: color 0.15s ease;
     }
 
-    .footer-links a:hover,
-    .footer-links a:focus-visible {
-      color: var(--primary);
-      text-decoration: underline;
+    .footer-links a:hover {
+      color: var(--text);
     }
 
-    /* Mobile Adjustments (< 480px) */
-    @media (max-width: 480px) {
-      .hero-actions {
-        flex-direction: column;
-      }
-
-      .btn {
-        width: 100%;
-      }
-
+    @media (max-width: 640px) {
       nav {
-        gap: 0.25rem 0.75rem;
+        display: none;
+      }
+
+      .hero-cta {
+        flex-direction: column;
+        width: 100%;
+        max-width: 320px;
       }
     }
   </style>
 </head>
 <body>
   <header>
-    <div class="container nav-inner">
-      <p class="brand"><span class="brand-dot" aria-hidden="true"></span>CiteSeek</p>
-      <nav aria-label="Navigasi utama">
-        <a href="#tentang">Tentang</a>
-        <a href="#kemampuan">Kemampuan</a>
-        <a href="#mulai">Cara Mulai</a>
-        <a href="https://github.com/gibrandevlab/CITESEEK">GitHub</a>
-      </nav>
+    <div class="nav-inner">
+      <div class="nav-left">
+        <a class="brand" href="#">CiteSeek</a>
+        <nav aria-label="Navigasi utama">
+          <a href="#kemampuan">Kemampuan</a>
+          <a href="#mulai">Cara Mulai</a>
+          <a href="#cakupan">Cakupan</a>
+        </nav>
+      </div>
+      <div class="nav-actions">
+        <a class="pill-btn pill-ghost" href="https://github.com/gibrandevlab/CITESEEK">GitHub</a>
+        <a class="pill-btn pill-solid" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.1.1/citeseek-v1.1.1-windows-x64.exe">Unduh v1.1.1 ↗</a>
+      </div>
     </div>
   </header>
 
+  <section class="hero-wrapper" aria-labelledby="judul">
+    <div class="container hero">
+      <div class="app-icon" aria-hidden="true">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
+          <circle cx="11.5" cy="10" r="2.5"/>
+          <path d="m13.5 12 2 2"/>
+        </svg>
+      </div>
+
+      <h1 id="judul">Literatur ilmiah, tanpa kehilangan jejak.</h1>
+      <p class="hero-subtitle">
+        Cari, baca, dan tanyai jutaan paper dalam satu aplikasi desktop. Setiap jawaban tertaut langsung ke nomor halaman sumber.
+      </p>
+
+      <div class="hero-cta">
+        <a class="pill-btn pill-solid" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.1.1/citeseek-v1.1.1-windows-x64.exe">
+          Download untuk Windows (v1.1.1)
+        </a>
+        <a class="pill-btn pill-ghost" href="https://github.com/gibrandevlab/CITESEEK">
+          Source Code
+        </a>
+      </div>
+      <p class="hero-meta">Gratis · Open Source (AGPL-3.0) · Windows, Linux &amp; macOS</p>
+
+      <div class="sources-strip">
+        <p class="sources-label">Menggabungkan 7 basis data terbuka dalam satu kueri</p>
+        <ul class="sources-list">
+          <li>OpenAlex</li>
+          <li>Semantic Scholar</li>
+          <li>Crossref</li>
+          <li>arXiv</li>
+          <li>PubMed</li>
+          <li>Europe PMC</li>
+          <li>DOAJ</li>
+        </ul>
+      </div>
+
+      <h2 class="transition-heading">Mulai riset dengan bukti</h2>
+    </div>
+  </section>
+
   <main>
-    <section class="hero" aria-labelledby="judul">
+    <section id="kemampuan" class="section" aria-labelledby="judul-kemampuan">
       <div class="container">
-        <p class="hero-badge">Rilis terbaru: <strong>v1.1.1</strong> · Windows x64</p>
-        <h1 id="judul">CiteSeek</h1>
-        <p class="hero-tagline">Literatur ilmiah, tanpa kehilangan jejak.</p>
-        <div class="hero-actions">
-          <a class="btn btn-primary" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.1.1/citeseek-v1.1.1-windows-x64.exe">Download v1.1.1 (.exe) untuk Windows</a>
-          <a class="btn btn-secondary" href="https://github.com/gibrandevlab/CITESEEK">Lihat source code di GitHub</a>
+        <div class="section-header">
+          <h2 id="judul-kemampuan">Ruang kerja riset dalam satu binary</h2>
+          <p>Dirancang ringan dengan Rust tanpa ketergantungan server eksternal yang rumit.</p>
         </div>
-        <p class="hero-meta">Gratis dan sumber terbuka · Lisensi AGPL-3.0 · Tersedia untuk Windows, Linux, dan macOS</p>
+
+        <div class="clean-grid">
+          <div class="clean-item">
+            <h3>Pencarian lintas indeks</h3>
+            <p>Deduplikasi otomatis, penyaringan, dan peringkat ulang hasil dari tujuh repositori ilmiah secara bersamaan.</p>
+          </div>
+          <div class="clean-item">
+            <h3>Sitasi tervalidasi halaman</h3>
+            <p>Jawaban disusun dari potongan teks relevan dan ditautkan langsung ke nomor halaman asli pada dokumen.</p>
+          </div>
+          <div class="clean-item">
+            <h3>Koleksi &amp; PDF pribadi</h3>
+            <p>Kelompokkan literatur, unggah dokumen PDF sendiri, lalu lakukan tanya-jawab kontekstual per koleksi.</p>
+          </div>
+          <div class="clean-item">
+            <h3>Matriks perbandingan &amp; ekspor</h3>
+            <p>Bandingkan 2 hingga 8 paper berdampingan, lalu ekspor sitasi ke APA, IEEE, BibTeX, CSV, atau Markdown.</p>
+          </div>
+          <div class="clean-item">
+            <h3>Lokal &amp; fleksibel</h3>
+            <p>Database SQLite dan riwayat tersimpan di perangkat Anda. Hubungkan LLM dan embedding via API cloud atau Ollama.</p>
+          </div>
+          <div class="clean-item">
+            <h3>Tanpa setup berat</h3>
+            <p>Satu file eksekusi Rust yang berdiri sendiri—tidak memerlukan instalasi Python, MySQL, atau Docker.</p>
+          </div>
+        </div>
       </div>
     </section>
 
-    <section id="tentang" aria-labelledby="judul-tentang">
+    <section id="mulai" class="section" aria-labelledby="judul-mulai">
       <div class="container">
-        <div class="section-block lead-card">
-          <h2 id="judul-tentang">Ruang kerja riset yang menjawab dengan bukti</h2>
-          <p>
-            CiteSeek adalah aplikasi desktop untuk mencari, membaca, dan menanyai literatur ilmiah
-            dalam satu alur. Ajukan pertanyaan, dan CiteSeek menggabungkan hasil dari OpenAlex,
-            Crossref, Semantic Scholar, arXiv, PubMed, Europe PMC, serta DOAJ; membaca PDF dan
-            abstrak; lalu menyusun jawaban yang setiap klaimnya tertaut ke nomor halaman sumber.
-            Tidak ada jawaban tanpa jejak, tidak ada paper yang hilang di antara tab.
-          </p>
+        <div class="section-header">
+          <h2 id="judul-mulai">Mulai dalam tiga langkah</h2>
+          <p>Dari unduhan hingga analisis literatur pertama hanya dalam hitungan menit.</p>
         </div>
 
-        <div class="section-block">
-          <h2 id="kemampuan">Kemampuan utama</h2>
-          <ul class="feature-grid">
-            <li><strong>Pencarian lintas sumber.</strong> Tujuh basis data terbuka dalam satu kueri, dengan deduplikasi, filter, dan peringkat ulang.</li>
-            <li><strong>Jawaban bersitasi halaman.</strong> LLM menjawab dari potongan teks yang relevan; sitasi divalidasi ke halaman asalnya.</li>
-            <li><strong>Koleksi dan obrolan.</strong> Simpan paper, unggah PDF sendiri, lalu lanjutkan tanya-jawab per koleksi.</li>
-            <li><strong>Perbandingan dan ekspor.</strong> Bandingkan 2–8 paper berdampingan, ekspor sitasi APA, IEEE, atau BibTeX, serta hasil perbandingan ke CSV atau Markdown.</li>
-            <li><strong>Lokal dan terkendali.</strong> Database SQLite, PDF, dan riwayat tersimpan di perangkat Anda. LLM serta embedding dihubungkan lewat endpoint OpenAI-compatible, cloud atau Ollama.</li>
-            <li><strong>Ringan.</strong> Satu binary Rust, tanpa MySQL, Python, atau model AI lokal yang wajib dijalankan.</li>
+        <div class="steps-grid">
+          <div class="step-item">
+            <h3>Jalankan aplikasi</h3>
+            <p>Unduh dan buka CiteSeek. Database SQLite lokal dibuat otomatis dan antarmuka terbuka di browser.</p>
+          </div>
+          <div class="step-item">
+            <h3>Hubungkan provider AI</h3>
+            <p>Buka menu <strong>Pengaturan AI</strong>, lalu masukkan endpoint OpenAI-compatible (Cloud atau Ollama) beserta API key.</p>
+          </div>
+          <div class="step-item">
+            <h3>Telusuri &amp; tanyai paper</h3>
+            <p>Mulai pencarian lintas sumber atau unggah PDF ke dalam koleksi untuk mendapatkan jawaban bersitasi.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="cakupan" class="section" aria-labelledby="judul-cakupan">
+      <div class="container">
+        <div class="notes-wrap">
+          <h3 id="judul-cakupan">Catatan cakupan &amp; batasan</h3>
+          <ul class="notes-list">
+            <li>Artikel berbayar (paywalled) umumnya hanya menyediakan abstrak; unggah file PDF secara manual untuk mengutip isi per halaman.</li>
+            <li>Belum mendukung OCR untuk dokumen PDF hasil pemindaian gambar (scan).</li>
+            <li>Ekstraksi tabel, persamaan matematika, dan tata letak multi-kolom kompleks dapat sedikit bergeser.</li>
+            <li>Dokumen dari arXiv merupakan naskah pracetak (preprint) yang mungkin berbeda dari versi jurnal terbit.</li>
           </ul>
-        </div>
-
-        <div class="section-block notice-box">
-          <h2 id="batasan">Batasan yang perlu diketahui</h2>
-          <ul>
-            <li>Paper berbayar umumnya hanya menyediakan abstrak; unggah PDF untuk mengutip isinya per halaman.</li>
-            <li>Tidak ada OCR untuk PDF hasil pindai.</li>
-            <li>Tabel, rumus, dan tata letak kompleks dapat terkonversi kurang sempurna.</li>
-            <li>Hasil arXiv adalah preprint dan dapat berbeda dari versi terbit.</li>
-          </ul>
-        </div>
-
-        <div class="section-block">
-          <h2 id="mulai">Mulai dalam tiga langkah</h2>
-          <ol class="steps-list">
-            <li><span>Unduh dan jalankan CiteSeek untuk Windows. Database lokal dibuat otomatis dan browser terbuka.</span></li>
-            <li><span>Buka <strong>Pengaturan AI</strong>, lalu tambahkan provider LLM dan embedding beserta API key.</span></li>
-            <li><span>Kembali ke pencarian atau koleksi untuk mulai bekerja.</span></li>
-          </ol>
         </div>
       </div>
     </section>
@@ -500,12 +572,12 @@
 
   <footer>
     <div class="container footer-inner">
-      <p>CiteSeek © 2026 Afwan Gibran (gibrandevlab) · Dirilis di bawah GNU Affero General Public License v3.0.</p>
-      <p class="footer-links">
+      <p>CiteSeek © 2026 Afwan Gibran (gibrandevlab) · Lisensi AGPL-3.0</p>
+      <div class="footer-links">
         <a href="https://github.com/gibrandevlab/CITESEEK">Source code</a>
         <a href="https://github.com/gibrandevlab/CITESEEK/releases">Semua rilis</a>
         <a href="https://github.com/gibrandevlab/CITESEEK/blob/master/LICENSE">Lisensi</a>
-      </p>
+      </div>
     </div>
   </footer>
 </body>
