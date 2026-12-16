@@ -420,7 +420,7 @@ button:not(.primary):not(.citation):not(.chip):not(.rail-link):hover {
   z-index: 30;
 }
 #quote-panel[hidden] { display: none; }
-#quote-panel canvas { max-width: 100%; border: 1px solid var(--line); }
+#quote-panel iframe { width: 100%; height: 70vh; border: 1px solid var(--line); }
 .panel-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 0.75rem; }
 .panel-header strong { overflow-wrap: anywhere; }
 #quote-text { max-width: none; }
@@ -507,15 +507,8 @@ section { margin-top: 1.5rem; }
     <p id="quote-meta" class="muted"></p>
     <pre class="answer" id="quote-text"></pre>
     <p id="quote-message" class="muted"></p>
-    <canvas id="quote-canvas"></canvas>
+    <iframe id="quote-viewer" title="Viewer PDF" hidden></iframe>
   </aside>
-  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
-  <script>
-    if (window.pdfjsLib) {
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
-        "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
-    }
-  </script>
   <script>
     /* Theme manager */
     (() => {
@@ -573,7 +566,7 @@ section { margin-top: 1.5rem; }
     const quoteMeta = document.getElementById("quote-meta");
     const quoteText = document.getElementById("quote-text");
     const quoteMessage = document.getElementById("quote-message");
-    const quoteCanvas = document.getElementById("quote-canvas");
+    const quoteViewer = document.getElementById("quote-viewer");
     const turns = [];
     let collections = [];
     let quoteToken = 0;
@@ -729,7 +722,7 @@ section { margin-top: 1.5rem; }
 
     async function openQuote(paper, citation) {
       quotePanel.hidden = false;
-      const token = ++quoteToken;
+      quoteToken += 1;
       quoteTitle.textContent = paper.title || "Kutipan";
       quoteMeta.textContent = citation.page
         ? "Halaman " + citation.page
@@ -738,8 +731,8 @@ section { margin-top: 1.5rem; }
           : "Halaman tidak tersedia";
       quoteText.textContent = citation.text || "";
       quoteMessage.textContent = "";
-      quoteCanvas.width = 0;
-      quoteCanvas.height = 0;
+      quoteViewer.hidden = true;
+      quoteViewer.src = "about:blank";
       const pageNumber = citation.page;
       if (citation.is_abstract || !pageNumber) {
         quoteMessage.textContent = citation.is_abstract
@@ -751,30 +744,27 @@ section { margin-top: 1.5rem; }
         quoteMessage.textContent = "Paper tidak memiliki id untuk membuka PDF.";
         return;
       }
-      if (!window.pdfjsLib) {
-        quoteMessage.textContent = "Pemuat PDF.js tidak tersedia; periksa koneksi ke CDN.";
+      const collectionId = collectionSelect.value;
+      if (!collectionId) {
+        quoteMessage.textContent = "Pilih koleksi untuk membuka PDF.";
         return;
       }
-      quoteMessage.textContent = "Memuat PDF...";
-      try {
-        const pdf = await window.pdfjsLib.getDocument(
-          "/api/papers/" + encodeURIComponent(paper.id) + "/pdf"
-        ).promise;
-        if (token !== quoteToken) return;
-        const page = await pdf.getPage(pageNumber);
-        if (token !== quoteToken) return;
-        const viewport = page.getViewport({ scale: 1.2 });
-        quoteCanvas.width = Math.floor(viewport.width);
-        quoteCanvas.height = Math.floor(viewport.height);
-        const context = quoteCanvas.getContext("2d");
-        await page.render({ canvasContext: context, viewport }).promise;
-        if (token !== quoteToken) return;
-        quoteMessage.textContent = "Halaman " + pageNumber;
-      } catch (err) {
-        if (token !== quoteToken) return;
-        quoteMessage.textContent =
-          "PDF tidak dapat dimuat: " + (err instanceof Error ? err.message : String(err));
-      }
+      const pdfUrl =
+        "/api/collections/" +
+        encodeURIComponent(collectionId) +
+        "/documents/" +
+        encodeURIComponent(paper.id) +
+        "/pdf";
+      const viewerUrl =
+        "/static/pdfjs/web/viewer.html?file=" +
+        encodeURIComponent(pdfUrl) +
+        "&page=" +
+        encodeURIComponent(pageNumber) +
+        "&highlight=" +
+        encodeURIComponent(citation.text || "");
+      quoteViewer.hidden = false;
+      quoteViewer.src = viewerUrl;
+      quoteMessage.textContent = "Halaman " + pageNumber;
     }
 
     function appendTurn(question, answer, warnings) {

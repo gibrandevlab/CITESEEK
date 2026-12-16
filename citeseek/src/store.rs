@@ -61,6 +61,21 @@ pub async fn get_paper(pool: &SqlitePool, paper_id: &str) -> Result<Option<Paper
     }
 }
 
+pub async fn collection_contains_paper(
+    pool: &SqlitePool,
+    collection_id: &str,
+    paper_id: &str,
+) -> Result<bool, AppError> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM collection_papers WHERE collection_id = ? AND paper_id = ? LIMIT 1",
+    )
+    .bind(collection_id)
+    .bind(paper_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.is_some())
+}
+
 /// Find the local id of a paper already stored with this normalized DOI.
 pub async fn find_paper_id_by_doi(
     pool: &SqlitePool,

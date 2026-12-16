@@ -320,6 +320,25 @@ pub async fn get_paper_pdf(
     let paper = store::get_paper(&state.db, &id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("paper {id} tidak ditemukan")))?;
+    pdf_response_for_paper(&state, &paper).await
+}
+
+pub async fn get_collection_paper_pdf(
+    State(state): State<AppState>,
+    Path((collection_id, doc_id)): Path<(String, String)>,
+) -> Result<Response, AppError> {
+    if !store::collection_contains_paper(&state.db, &collection_id, &doc_id).await? {
+        return Err(AppError::NotFound(format!(
+            "dokumen {doc_id} tidak ditemukan di koleksi {collection_id}"
+        )));
+    }
+    let paper = store::get_paper(&state.db, &doc_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("paper {doc_id} tidak ditemukan")))?;
+    pdf_response_for_paper(&state, &paper).await
+}
+
+async fn pdf_response_for_paper(state: &AppState, paper: &Paper) -> Result<Response, AppError> {
     if paper.abstract_only {
         return Err(AppError::NotFound(
             "paper ini hanya memiliki abstrak; PDF tidak tersedia".to_string(),
@@ -343,7 +362,7 @@ pub async fn get_paper_pdf(
             .as_deref()
             .filter(|hash| is_safe_file_hash(hash))
             .ok_or_else(|| AppError::NotFound("PDF paper ini tidak tersimpan".to_string()))?;
-        std::path::Path::new(&state.config.data_dir)
+            std::path::Path::new(&state.config.data_dir)
             .join("pdfs")
             .join(format!("{hash}.pdf"))
     };

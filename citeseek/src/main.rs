@@ -26,6 +26,7 @@ mod query_lang;
 mod search;
 mod semantic_scholar;
 mod source_http;
+mod static_files;
 mod store;
 mod vector;
 mod workspace;
@@ -198,6 +199,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/history", get(api::list_history))
         .route("/api/export/citations", get(api::export_citations))
         .route("/api/papers/{id}/pdf", get(api::get_paper_pdf))
+        .route(
+            "/api/collections/{collection_id}/documents/{doc_id}/pdf",
+            get(api::get_collection_paper_pdf),
+        )
+        .route(
+            "/static/pdfjs/web/viewer.html",
+            get(static_files::serve_viewer),
+        )
+        .route("/static/{*path}", get(static_files::serve_static))
         .merge(ai::routes())
         .layer(DefaultBodyLimit::max(60 * 1024 * 1024))
         .with_state(state)
