@@ -27,6 +27,82 @@ pub struct PageChunk {
     pub markdown: String,
 }
 
+/// Normalize one page's extracted Markdown: trim trailing whitespace per line
+/// and collapse runs of blank lines while keeping paragraph breaks.
+pub fn clean_page_markdown(text: &str) -> String {
+    let mut output = String::new();
+    let mut blank_lines = 0usize;
+    for line in text.lines() {
+        let trimmed = line.trim_end();
+        if trimmed.trim().is_empty() {
+            blank_lines += 1;
+            if blank_lines > 1 {
+                continue;
+            }
+        } else {
+            blank_lines = 0;
+        }
+        output.push_str(trimmed);
+        output.push('\n');
+    }
+    output.trim().to_string()
+}
+
+/// Render pages into one clean Markdown document with explicit
+/// `<!-- page: N -->` markers before each page.
+pub fn markdown_document(pages: &[PageChunk]) -> String {
+    let mut output = String::new();
+    for page in pages {
+        let body = clean_page_markdown(&page.markdown);
+        if body.is_empty() {
+            continue;
+        }
+        output.push_str(&format!("<!-- page: {} -->\n{}\n\n", page.page, body));
+    }
+    output.trim_end().to_string()
+}
+
+fn parse_page_marker(line: &str) -> Option<i32> {
+    let inner = line
+        .trim()
+        .strip_prefix("<!-- page:")?
+        .strip_suffix("-->")?
+        .trim();
+    inner.parse::<i32>().ok()
+}
+
+/// Split a Markdown document produced by [`markdown_document`] back into
+/// pages. Text before the first marker is treated as page 1 when present.
+pub fn split_markdown_pages(markdown: &str) -> Vec<PageChunk> {
+    let mut pages = Vec::new();
+    let mut current_page = 1i32;
+    let mut current_text = String::new();
+    let mut has_marker = false;
+    for line in markdown.lines() {
+        if let Some(page) = parse_page_marker(line) {
+            if !current_text.trim().is_empty() || has_marker {
+                pages.push(PageChunk {
+                    page: current_page,
+                    markdown: current_text.trim().to_string(),
+                });
+            }
+            current_text.clear();
+            current_page = page;
+            has_marker = true;
+        } else {
+            current_text.push_str(line);
+            current_text.push('\n');
+        }
+    }
+    if !current_text.trim().is_empty() || has_marker {
+        pages.push(PageChunk {
+            page: current_page,
+            markdown: current_text.trim().to_string(),
+        });
+    }
+    pages
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkDraft {
     pub page: Option<i32>,
@@ -114,6 +190,12 @@ pub fn chunk_pages(pages: &[PageChunk]) -> Vec<ChunkDraft> {
         }
     }
     chunks
+}
+
+/// Split a Markdown document with page markers into page chunks, preserving
+/// each page's number and never letting a chunk cross a page boundary.
+pub fn chunk_markdown(markdown: &str) -> Vec<ChunkDraft> {
+    chunk_pages(&split_markdown_pages(markdown))
 }
 
 fn drafts_to_new_chunks(drafts: &[ChunkDraft]) -> Vec<NewChunk> {
@@ -486,7 +568,8 @@ async fn ingest_stored_pdf(
     }
     let pages = converter.convert(path).await?;
     ensure_not_scanned(&pages)?;
-    let drafts = chunk_pages(&pages);
+    let markdown = markdown_document(&pages);
+    let drafts = chunk_markdown(&markdown);
     if drafts.is_empty() {
         return Err(AppError::BadRequest(
             "tidak ada teks yang dapat dipecah menjadi chunk".to_string(),
@@ -699,6 +782,42 @@ mod tests {
     }
 
     #[test]
+    fn markdown_document_has_page_markers_and_chunks_keep_page_numbers() {
+        let pages = vec![
+            PageChunk {
+                page: 1,
+                markdown: "  # Judul  \n\n\n\nParagraf satu.   ".to_string(),
+            },
+            PageChunk {
+                page: 2,
+                markdown: "Paragraf dua.\n\n### Subjudul".to_string(),
+            },
+        ];
+        let markdown = markdown_document(&pages);
+        assert!(markdown.contains("<!-- page: 1 -->"));
+        assert!(markdown.contains("<!-- page: 2 -->"));
+        assert!(!markdown.contains("   \n"));
+        let round_trip = split_markdown_pages(&markdown);
+        assert_eq!(round_trip.len(), 2);
+        assert_eq!(round_trip[0].page, 1);
+        assert_eq!(round_trip[1].page, 2);
+        assert!(round_trip[0].markdown.contains("# Judul"));
+        assert!(round_trip[1].markdown.contains("### Subjudul"));
+        let drafts = chunk_markdown(&markdown);
+        assert_eq!(drafts.len(), 2);
+        assert_eq!(drafts[0].page, Some(1));
+        assert_eq!(drafts[1].page, Some(2));
+        assert!(!drafts[0].text.contains("<!-- page"));
+    }
+
+    #[test]
+    fn empty_markdown_produces_no_chunks() {
+        assert!(markdown_document(&[]).is_empty());
+        assert!(chunk_markdown("").is_empty());
+        assert!(chunk_markdown("<!-- page: 1 -->\n\n").is_empty());
+    }
+
+    #[test]
     fn scanned_pdf_is_rejected_clearly() {
         let pages = vec![PageChunk {
             page: 1,
@@ -707,6 +826,38 @@ mod tests {
         let err = ensure_not_scanned(&pages).unwrap_err().to_string();
         assert!(err.contains("pindai"));
         assert!(err.contains("OCR"));
+    }
+
+    #[tokio::test]
+    async fn empty_pdf_ingestion_fails_with_clear_status_without_embedding() {
+        let Some(pool) = crate::db::test_pool().await.ok() else {
+            return;
+        };
+        let embed = EmbeddingClient::with_api_keys(
+            "http://127.0.0.1:1/v1",
+            vec!["test-key".to_string()],
+            "test-model",
+        )
+        .unwrap();
+        let converter = PdfConverter::mock(vec![PageChunk {
+            page: 1,
+            markdown: " \n ".to_string(),
+        }]);
+        let mut paper = Paper {
+            id: Some(format!("empty-{}", Uuid::new_v4())),
+            title: "PDF kosong".to_string(),
+            ..Paper::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kosong.pdf");
+        tokio::fs::write(&path, b"%PDF-1.7\n").await.unwrap();
+        let err = ingest_stored_pdf(&pool, &embed, &converter, &mut paper, &path, "hash".to_string())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("pindai"));
+        assert!(err.contains("OCR"));
+        pool.close().await;
     }
 
     #[tokio::test]
