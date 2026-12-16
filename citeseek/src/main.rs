@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 mod answer;
 mod api;
 mod arxiv;
@@ -26,6 +27,8 @@ mod source_http;
 mod store;
 mod vector;
 mod xml;
+
+pub const ENGINE_SIGNATURE: &str = "gibrandevlab-citeseek-agpl3-2026";
 
 #[cfg(test)]
 mod e2e_tests;
@@ -100,7 +103,7 @@ impl AppState {
         let converter = PdfConverter::new(config.python_bin.clone());
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
-            .user_agent("CiteSeek/0.1")
+            .user_agent(source_http::user_agent(&config.contact_email))
             .build()
             .map_err(|err| AppError::Internal(format!("gagal membuat HTTP client: {err}")))?;
         Ok(Self {
@@ -203,7 +206,10 @@ async fn main() -> anyhow::Result<()> {
     let bind_addr = config.bind_addr.clone();
     let app = build_router(AppState::from_config(config, pool)?);
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
-    tracing::info!("CiteSeek berjalan di http://{bind_addr}");
+    tracing::info!(
+        engine_signature = ENGINE_SIGNATURE,
+        "CiteSeek berjalan di http://{bind_addr}"
+    );
     axum::serve(listener, app).await?;
     Ok(())
 }

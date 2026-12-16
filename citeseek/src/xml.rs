@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 use quick_xml::Reader;
 use quick_xml::events::Event;
 

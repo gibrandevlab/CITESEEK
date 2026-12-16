@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 #![allow(dead_code)] // Wired into search/answer endpoints in later milestones.
 
 use std::cmp::Ordering;
@@ -107,7 +108,7 @@ impl LlmClient {
     ) -> Result<Self, AppError> {
         let http = reqwest::Client::builder()
             .timeout(LLM_TIMEOUT)
-            .user_agent("CiteSeek/0.1")
+            .user_agent(crate::source_http::USER_AGENT)
             .build()
             .map_err(|err| AppError::Internal(format!("gagal membuat HTTP client: {err}")))?;
         Ok(Self {

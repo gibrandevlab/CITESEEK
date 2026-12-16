@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 #![allow(dead_code)] // Wired into search endpoints in later milestones.
 
 use std::collections::HashMap;

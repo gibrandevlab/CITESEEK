@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 use std::env;
 
 /// Runtime configuration loaded from environment variables.

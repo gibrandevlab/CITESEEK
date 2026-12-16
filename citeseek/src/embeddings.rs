@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -56,7 +57,7 @@ impl EmbeddingClient {
     ) -> Result<Self, AppError> {
         let http = reqwest::Client::builder()
             .timeout(EMBED_TIMEOUT)
-            .user_agent("CiteSeek/0.1")
+            .user_agent(crate::source_http::USER_AGENT)
             .build()
             .map_err(|err| AppError::Internal(format!("gagal membuat HTTP client: {err}")))?;
         Ok(Self {

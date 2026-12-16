@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 #![allow(dead_code)] // Wired into the search endpoint in a later milestone.
 
 use std::collections::HashMap;
@@ -190,7 +191,7 @@ impl OpenAlexClient {
         api_key: impl Into<String>,
         contact_email: &str,
     ) -> Result<Self, AppError> {
-        let user_agent = format!("CiteSeek/0.1 (mailto:{})", contact_email.trim());
+        let user_agent = crate::source_http::user_agent(contact_email);
         let http = reqwest::Client::builder()
             .timeout(DEFAULT_TIMEOUT)
             .user_agent(user_agent)
@@ -398,7 +399,7 @@ mod tests {
             .and(query_param("api_key", "key-123"))
             .and(header(
                 "user-agent",
-                "CiteSeek/0.1 (mailto:test@example.org)",
+                "CiteSeek/1.0 (+https://github.com/gibrandevlab/CITESEEK; gibrandevlab)",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(payload))
             .mount(&server)

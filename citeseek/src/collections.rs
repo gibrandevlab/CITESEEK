@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 use sqlx::{MySqlPool, Row};
 use uuid::Uuid;
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 """Convert a PDF to per-page Markdown and print it as JSON."""
 
 import json

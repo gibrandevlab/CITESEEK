@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -187,7 +188,7 @@ mod tests {
             .and(header("x-api-key", "s2-key"))
             .and(header(
                 "user-agent",
-                "CiteSeek/0.1 (mailto:test@example.org)",
+                "CiteSeek/1.0 (+https://github.com/gibrandevlab/CITESEEK; gibrandevlab)",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "total": 1,

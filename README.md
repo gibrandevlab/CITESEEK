@@ -76,7 +76,7 @@ menolak start tanpa `DATABASE_URL`. Jangan commit `.env` berisi rahasia.
 | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Server LLM kompatibel OpenAI. |
 | `OPENROUTER_API_KEYS` | Opsional, daftar key dipisah koma untuk rotasi; menggantikan key tunggal LLM/embedding. |
 | `EMBED_BASE_URL`, `EMBED_API_KEY`, `EMBED_MODEL` | Embedding; default `http://localhost:11434/v1`, `bge-m3`. |
-| `CONTACT_EMAIL` | Email kontak untuk User-Agent dan parameter polite-pool sumber (Crossref, OpenAlex, arXiv, dll). |
+| `CONTACT_EMAIL` | Email kontak untuk parameter polite-pool Crossref (`mailto`). |
 | `OPENALEX_API_KEY` | Opsional. |
 | `SEMANTIC_SCHOLAR_API_KEY` | Opsional; tanpa key laju dibatasi lebih ketat. |
 | `NCBI_API_KEY` | Opsional untuk PubMed (tanpa key 3 permintaan/detik, dengan key 10/detik). |
@@ -169,10 +169,12 @@ melewati dirinya sendiri bila `DATABASE_URL` tidak tersedia. `cargo clippy
   `CONTACT_EMAIL` sebagian sumber membatasi laju lebih ketat.
 - Hasil arXiv adalah preprint dan bisa berbeda dari versi terbit.
 
-## Lisensi
+## Lisensi & Atribusi
 
-CiteSeek dilisensikan di bawah **GNU Affero General Public License v3.0
-(AGPL-3.0)**. Teks lisensi lengkap ada di [`LICENSE`](LICENSE).
+CiteSeek © 2026 Afwan Gibran (gibrandevlab), dilisensikan di bawah
+**GNU Affero General Public License v3.0 (AGPL-3.0)**. Teks lisensi lengkap
+ada di [`LICENSE`](LICENSE), dan pemberitahuan hak cipta serta atribusi ada di
+[`NOTICE`](NOTICE).
 
 AGPL-3.0 mewajibkan siapa pun yang mendistribusikan atau menyediakan versi
 modifikasi CiteSeek sebagai layanan jaringan untuk menawarkan kode sumber

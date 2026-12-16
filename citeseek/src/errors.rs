@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;

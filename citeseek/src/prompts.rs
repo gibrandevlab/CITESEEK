@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 #![allow(dead_code)] // Prompt helpers are wired in later milestones.
 
 // Prompt templates copied from scaffold/prompts.py (two-stage paper-QA app).

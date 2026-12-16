@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 use std::time::Duration;
 
 use reqwest::StatusCode;
@@ -9,6 +10,8 @@ use crate::errors::AppError;
 pub const MAX_RETRIES: u32 = 3;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 pub const DEFAULT_RETRY_DELAY: Duration = Duration::from_millis(500);
+pub const USER_AGENT: &str =
+    "CiteSeek/1.0 (+https://github.com/gibrandevlab/CITESEEK; gibrandevlab)";
 
 /// Per-source rate limiter; every request to one source waits its turn.
 pub struct RateLimiter {
@@ -34,8 +37,8 @@ impl RateLimiter {
     }
 }
 
-pub fn user_agent(contact_email: &str) -> String {
-    format!("CiteSeek/0.1 (mailto:{})", contact_email.trim())
+pub fn user_agent(_contact_email: &str) -> String {
+    USER_AGENT.to_string()
 }
 
 /// Send a request through a source's limiter, retrying up to three times with

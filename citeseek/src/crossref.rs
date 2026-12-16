@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -157,7 +158,7 @@ pub async fn lookup_doi(
     if !contact_email.trim().is_empty() {
         url.query_pairs_mut().append_pair("mailto", contact_email.trim());
     }
-    let user_agent = format!("CiteSeek/0.1 (mailto:{})", contact_email.trim());
+    let user_agent = user_agent(contact_email);
     for attempt in 0..=MAX_RETRIES {
         let response = http
             .get(url.clone())
@@ -343,7 +344,7 @@ mod tests {
             .and(query_param("select", "DOI,title,author,container-title,issued,abstract,URL"))
             .and(header(
                 "user-agent",
-                "CiteSeek/0.1 (mailto:test@example.org)",
+                "CiteSeek/1.0 (+https://github.com/gibrandevlab/CITESEEK; gibrandevlab)",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "status": "ok",
