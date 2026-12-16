@@ -344,7 +344,7 @@ mod tests {
             .and(query_param("select", "DOI,title,author,container-title,issued,abstract,URL"))
             .and(header(
                 "user-agent",
-                "CiteSeek/1.0 (+https://github.com/gibrandevlab/CITESEEK; gibrandevlab)",
+                crate::source_http::USER_AGENT,
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "status": "ok",

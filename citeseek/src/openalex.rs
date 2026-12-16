@@ -402,7 +402,7 @@ mod tests {
             .and(query_param("api_key", "key-123"))
             .and(header(
                 "user-agent",
-                "CiteSeek/1.0 (+https://github.com/gibrandevlab/CITESEEK; gibrandevlab)",
+                crate::source_http::USER_AGENT,
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(payload))
             .mount(&server)
