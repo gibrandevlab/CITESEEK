@@ -535,3 +535,40 @@ Assumptions:
   marker tidak disimpan di teks chunk agar tidak mengganggu embedding.
 - Ranking kartu memakai seluruh Top-12 hit cosine dari chunk penuh koleksi aktif; jawaban LLM
   dan `sources` tetap berdasarkan chunk yang lolos validasi sitasi.
+
+## Session 4 result
+
+Done:
+- Phase 5 (`citeseek/src/static_files.rs`, `citeseek/src/main.rs`,
+  `citeseek/src/api.rs`, `citeseek/src/store.rs`, `citeseek/static/chat.html`,
+  `citeseek/static/pdfjs/web/citeseek-viewer.js`, commit
+  `phase 5: embed pdf.js viewer with page jump and highlight`): route `/static/{*path}`
+  menyajikan file statis dari `static/` (root via `CITESEEK_STATIC_DIR`, else
+  `CARGO_MANIFEST_DIR/static`), `.mjs`/`.js` sebagai `text/javascript; charset=utf-8`,
+  path traversal/absolut ditolak lewat `workspace::resolve_relative`. `/static/pdfjs/web/viewer.html`
+  dilayani dengan menyisipkan `<script src="citeseek-viewer.js">` saat response tanpa mengubah
+  file dist. Route PDF baru `GET /api/collections/{collection_id}/documents/{doc_id}/pdf`
+  memeriksa keanggotaan koleksi lalu memakai jalur PDF yang sama dengan route lama
+  (`pdf_rel_path` workspace atau fallback legacy `data/pdfs/<hash>.pdf`). Script pendamping
+  membaca `?page=&highlight=`, jump ke halaman, menormalkan whitespace/line break pada span
+  text layer, membungkus span cocok dengan `<mark class="citeseek-highlight">` (kuning), dan
+  scroll smooth. `chat.html` memakai iframe viewer lokal, bukan CDN/canvas.
+- Phase 6: verifikasi akhir dijalankan.
+
+Verification (real output):
+- Phase 5/6 `cargo check`: `Finished \`dev\` profile [unoptimized + debuginfo] target(s) in 0.50s`.
+- Phase 5/6 `cargo test`: `test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s`.
+
+Not done:
+- Tidak ada test HTTP end-to-end untuk handler statis/viewer/route PDF koleksi (hanya unit test
+  MIME + validasi path traversal); verifikasi browser manual tidak dijalankan.
+- Tidak ada perubahan pada file dist pdf.js; file tersebut tetap utuh.
+
+Assumptions:
+- `viewer.html` resmi tidak boleh diubah, jadi script disisipkan saat response oleh handler
+  khusus; script pendamping diletakkan di `static/pdfjs/web/`.
+- `?page=` dibaca oleh script pendamping (viewer resmi membaca `#page=`), dan `?file=` didukung
+  viewer resmi.
+- Highlight mencocokkan teks yang dinormalisasi per span atau gabungan span berurutan; skor
+  kecocokan/ambiguitas tidak dihitung.
+- Path PDF koleksi mengikuti aturan workspace (Decision #5/#6) dan route lama tetap ada.
