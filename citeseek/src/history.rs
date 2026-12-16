@@ -264,6 +264,7 @@ mod tests {
                 is_abstract: false,
                 chunk_index: 0,
                 text: "isi".to_string(),
+                label: "[Anonim, tanpa tahun, hlm. 2]".to_string(),
             }],
         }];
         let entry = HistoryEntry {
@@ -304,6 +305,7 @@ mod tests {
                 is_abstract: false,
                 chunk_index: 0,
                 text: "isi".to_string(),
+                label: "[Anonim, tanpa tahun, hlm. 1]".to_string(),
             }],
         }];
         let id = save_history(

@@ -202,8 +202,10 @@ pub async fn list_collection_papers(
     rows.iter().map(store::paper_from_row).collect()
 }
 
-/// Save a paper with a free PDF URL into a collection, reusing cached chunks
-/// when the PDF was already ingested.
+/// Save a search result into a collection. PDFs are downloaded and embedded
+/// per page when available; otherwise (or when the download fails, e.g. a
+/// paywall) the metadata and abstract are embedded as an abstract-only entry.
+/// Existing cached chunks are reused when possible.
 pub async fn save_paper_to_collection(
     state: &AppState,
     collection_id: &str,
@@ -217,34 +219,50 @@ pub async fn save_paper_to_collection(
         .ok_or_else(|| AppError::Internal("paper tanpa id".to_string()))?;
     let stored = store::get_paper(&state.db, &paper_id).await?;
     let already = store::paper_ingested(&state.db, &paper_id, state.embed.model()).await?;
-    if already
-        && stored
-            .as_ref()
-            .is_some_and(|existing| !existing.abstract_only && existing.file_hash.is_some())
-    {
+    let stored_fulltext = stored
+        .as_ref()
+        .is_some_and(|existing| !existing.abstract_only && existing.file_hash.is_some());
+    if already && stored_fulltext {
         if let Some(existing) = stored {
             paper = existing;
         }
     } else {
-        let url = paper
+        let mut pdf_ingested = false;
+        if let Some(url) = paper
             .pdf_url
             .clone()
             .filter(|url| !url.trim().is_empty())
-            .ok_or_else(|| {
-                AppError::BadRequest(
-                    "paper ini tidak memiliki PDF gratis; gunakan unggah PDF".to_string(),
-                )
-            })?;
-        ingestion::ingest_pdf_url(
-            &state.http,
-            std::path::Path::new(&state.config.data_dir),
-            &state.db,
-            &state.embed,
-            &state.converter,
-            &mut paper,
-            &url,
-        )
-        .await?;
+        {
+            match ingestion::ingest_pdf_url(
+                &state.http,
+                std::path::Path::new(&state.config.data_dir),
+                &state.db,
+                &state.embed,
+                &state.converter,
+                &mut paper,
+                &url,
+            )
+            .await
+            {
+                Ok(_) => pdf_ingested = true,
+                Err(err) => {
+                    tracing::warn!(
+                        paper_id,
+                        error = %err,
+                        "gagal mengunduh/membaca PDF; menyimpan abstrak dan metadata"
+                    );
+                }
+            }
+        }
+        if !pdf_ingested {
+            if already {
+                if let Some(existing) = stored {
+                    paper = existing;
+                }
+            } else {
+                ingestion::ingest_abstract(&state.db, &state.embed, &mut paper).await?;
+            }
+        }
     }
     add_paper(&state.db, collection_id, &paper_id).await?;
     let refreshed = store::get_paper(&state.db, &paper_id).await?;

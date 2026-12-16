@@ -111,7 +111,7 @@ Respond ONLY with valid JSON in this exact shape:
 Rules:
 - Use only information present in the excerpts; never invent content.
 - Each nilai must be concise and specific; keep exact numbers, units, and dataset names.
-- halaman lists only page numbers printed in the excerpt headers; use [] when no page is available.
+- halaman lists only page numbers printed in the excerpt headers; use [] when no page is available (for example, abstract-only entries).
 - If the excerpts contain no evidence for a field, set nilai to exactly "tidak disebutkan" and halaman to [].
 - Do not output markdown fences or any text outside the JSON object.
 "#;

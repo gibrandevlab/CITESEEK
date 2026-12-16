@@ -33,6 +33,9 @@ pub struct CompareRequest {
 pub struct FieldCell {
     pub nilai: String,
     pub halaman: Vec<i32>,
+    /// Author-year citation label rendered next to the extracted value.
+    #[serde(default)]
+    pub sitasi: String,
 }
 
 impl FieldCell {
@@ -40,6 +43,7 @@ impl FieldCell {
         Self {
             nilai: NO_EVIDENCE_CELL.to_string(),
             halaman: Vec::new(),
+            sitasi: String::new(),
         }
     }
 }
@@ -88,7 +92,11 @@ fn normalize_cell(raw: &str, raw_pages: &[i32], allowed_pages: &HashSet<i32>) ->
         .collect();
     pages.sort_unstable();
     pages.dedup();
-    FieldCell { nilai: text, halaman: pages }
+    FieldCell {
+        nilai: text,
+        halaman: pages,
+        sitasi: String::new(),
+    }
 }
 
 fn parse_pages(value: Option<&Value>) -> Vec<i32> {
@@ -109,8 +117,13 @@ fn parse_pages(value: Option<&Value>) -> Vec<i32> {
 
 /// Parse one field cell from the model's JSON. Accepts the documented object
 /// form, a plain string, or a missing value (treated as no evidence).
-fn parse_field(value: Option<&Value>, allowed_pages: &HashSet<i32>) -> FieldCell {
-    match value {
+fn parse_field(
+    value: Option<&Value>,
+    allowed_pages: &HashSet<i32>,
+    paper: &Paper,
+    is_abstract: bool,
+) -> FieldCell {
+    let mut cell = match value {
         Some(Value::String(text)) => normalize_cell(text, &[], allowed_pages),
         Some(Value::Object(map)) => {
             let text = map
@@ -122,16 +135,33 @@ fn parse_field(value: Option<&Value>, allowed_pages: &HashSet<i32>) -> FieldCell
             normalize_cell(text, &pages, allowed_pages)
         }
         _ => FieldCell::none(),
+    };
+    if is_abstract {
+        cell.halaman.clear();
     }
+    if cell.nilai != NO_EVIDENCE_CELL {
+        cell.sitasi = paper.citation_label_pages(&cell.halaman, is_abstract);
+    }
+    cell
 }
 
-fn parse_row(value: &Value, paper: Paper, allowed_pages: &HashSet<i32>) -> ComparisonRow {
+fn parse_row(
+    value: &Value,
+    paper: Paper,
+    allowed_pages: &HashSet<i32>,
+    is_abstract: bool,
+) -> ComparisonRow {
+    let metode = parse_field(value.get("metode"), allowed_pages, &paper, is_abstract);
+    let data = parse_field(value.get("data"), allowed_pages, &paper, is_abstract);
+    let hasil = parse_field(value.get("hasil"), allowed_pages, &paper, is_abstract);
+    let keterbatasan =
+        parse_field(value.get("keterbatasan"), allowed_pages, &paper, is_abstract);
     ComparisonRow {
         paper,
-        metode: parse_field(value.get("metode"), allowed_pages),
-        data: parse_field(value.get("data"), allowed_pages),
-        hasil: parse_field(value.get("hasil"), allowed_pages),
-        keterbatasan: parse_field(value.get("keterbatasan"), allowed_pages),
+        metode,
+        data,
+        hasil,
+        keterbatasan,
     }
 }
 
@@ -221,14 +251,21 @@ async fn select_chunks(
 fn format_chunks(chunks: &[Chunk]) -> String {
     let mut text = String::new();
     for chunk in chunks {
-        let page = chunk
-            .page
-            .map(|page| page.to_string())
-            .unwrap_or_else(|| "-".to_string());
-        text.push_str(&format!(
-            "[Halaman {page}; potongan {}]\n{}\n\n",
-            chunk.chunk_index, chunk.text
-        ));
+        if chunk.is_abstract {
+            text.push_str(&format!(
+                "[Abstrak; potongan {}]\n{}\n\n",
+                chunk.chunk_index, chunk.text
+            ));
+        } else {
+            let page = chunk
+                .page
+                .map(|page| page.to_string())
+                .unwrap_or_else(|| "-".to_string());
+            text.push_str(&format!(
+                "[Halaman {page}; potongan {}]\n{}\n\n",
+                chunk.chunk_index, chunk.text
+            ));
+        }
     }
     text
 }
@@ -242,6 +279,7 @@ async fn extract_fields(
         return Ok(no_evidence_row(paper.clone()));
     }
     let allowed_pages: HashSet<i32> = chunks.iter().filter_map(|chunk| chunk.page).collect();
+    let is_abstract = chunks.iter().all(|chunk| chunk.is_abstract);
     let prompt = fill_comparison_prompt(&paper.title, &format_chunks(chunks));
     let messages = vec![
         ChatMessage::system(COMPARISON_SYSTEM),
@@ -249,20 +287,14 @@ async fn extract_fields(
     ];
     let raw = state.llm.chat(&messages).await?;
     let value = parse_json_value(&raw)?;
-    Ok(parse_row(&value, paper.clone(), &allowed_pages))
+    Ok(parse_row(&value, paper.clone(), &allowed_pages, is_abstract))
 }
 
 pub fn cell_display(cell: &FieldCell) -> String {
-    if cell.halaman.is_empty() {
+    if cell.sitasi.is_empty() {
         cell.nilai.clone()
     } else {
-        let pages = cell
-            .halaman
-            .iter()
-            .map(|page| page.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("{} (hal. {})", cell.nilai, pages)
+        format!("{} {}", cell.nilai, cell.sitasi)
     }
 }
 
@@ -468,11 +500,13 @@ mod tests {
             metode: FieldCell {
                 nilai: "RCT".to_string(),
                 halaman: vec![2],
+                sitasi: "[Ana, 2024, hlm. 2]".to_string(),
             },
             data: FieldCell::none(),
             hasil: FieldCell {
                 nilai: "Skor naik".to_string(),
                 halaman: vec![3, 4],
+                sitasi: "[Ana, 2024, hlm. 3, 4]".to_string(),
             },
             keterbatasan: FieldCell::none(),
         }
@@ -487,13 +521,40 @@ mod tests {
             "hasil": "Akurasi 90%",
             "keterbatasan": {"nilai": "  ", "halaman": []}
         });
-        let row = parse_row(&value, Paper::default(), &allowed);
+        let row = parse_row(&value, Paper::default(), &allowed, false);
         assert_eq!(row.metode.nilai, "Survei");
         assert_eq!(row.metode.halaman, vec![1]);
+        assert_eq!(row.metode.sitasi, "[Anonim, tanpa tahun, hlm. 1]");
         assert_eq!(row.data, FieldCell::none());
         assert_eq!(row.hasil.nilai, "Akurasi 90%");
         assert!(row.hasil.halaman.is_empty());
+        assert_eq!(row.hasil.sitasi, "[Anonim, tanpa tahun]");
         assert_eq!(row.keterbatasan, FieldCell::none());
+    }
+
+    #[test]
+    fn abstract_only_paper_gets_abstrak_citation_without_pages() {
+        let paper = Paper {
+            title: "Paper abstrak".to_string(),
+            authors: vec!["Ana".to_string()],
+            year: Some(2024),
+            source: Source::OpenAlex,
+            ..Paper::default()
+        };
+        let allowed: HashSet<i32> = [0].into_iter().collect();
+        let value = serde_json::json!({
+            "metode": {"nilai": "Survei", "halaman": [0]},
+            "data": "Data abstrak",
+            "hasil": "tidak disebutkan",
+            "keterbatasan": {"nilai": "Sampel kecil", "halaman": []}
+        });
+        let row = parse_row(&value, paper, &allowed, true);
+        assert_eq!(row.metode.halaman, Vec::<i32>::new());
+        assert_eq!(row.metode.sitasi, "[Ana, 2024, Abstrak]");
+        assert_eq!(row.data.sitasi, "[Ana, 2024, Abstrak]");
+        assert_eq!(row.hasil, FieldCell::none());
+        assert_eq!(row.keterbatasan.sitasi, "[Ana, 2024, Abstrak]");
+        assert_eq!(cell_display(&row.metode), "Survei [Ana, 2024, Abstrak]");
     }
 
     #[test]
@@ -502,12 +563,12 @@ mod tests {
         let csv = render_csv(std::slice::from_ref(&row));
         assert!(csv.starts_with("Paper,Metode,Data,Hasil,Keterbatasan\n"));
         assert!(csv.contains(
-            "\"Judul, dengan \"\"kutip\"\" | pipa\",RCT (hal. 2),tidak disebutkan,\"Skor naik (hal. 3, 4)\",tidak disebutkan"
+            "\"Judul, dengan \"\"kutip\"\" | pipa\",\"RCT [Ana, 2024, hlm. 2]\",tidak disebutkan,\"Skor naik [Ana, 2024, hlm. 3, 4]\",tidak disebutkan"
         ));
         let markdown = render_markdown(&[row]);
         assert!(markdown.contains("| Paper | Metode | Data | Hasil | Keterbatasan |"));
         assert!(markdown.contains("Judul, dengan \"kutip\" \\| pipa"));
-        assert!(markdown.contains("RCT (hal. 2)"));
+        assert!(markdown.contains("RCT [Ana, 2024, hlm. 2]"));
         assert!(markdown.contains("tidak disebutkan"));
     }
 
@@ -684,10 +745,18 @@ mod tests {
         assert_eq!(response.rows.len(), 2);
         assert_eq!(response.rows[0].metode.nilai, "RCT");
         assert_eq!(response.rows[0].metode.halaman, vec![1]);
+        assert_eq!(
+            response.rows[0].metode.sitasi,
+            "[Ana, 2024, hlm. 1]"
+        );
         assert_eq!(response.rows[0].data.halaman, vec![2]);
+        assert_eq!(
+            response.rows[0].data.sitasi,
+            "[Ana, 2024, hlm. 2]"
+        );
         assert_eq!(response.rows[0].hasil.nilai, "tidak disebutkan");
         assert!(response.csv.contains("Paper,Metode,Data,Hasil,Keterbatasan"));
-        assert!(response.csv.contains("RCT (hal. 1)"));
+        assert!(response.csv.contains("RCT [Ana, 2024, hlm. 1]"));
         assert!(response.markdown.contains("| Paper | Metode | Data | Hasil | Keterbatasan |"));
         assert!(response.warnings.is_empty());
 

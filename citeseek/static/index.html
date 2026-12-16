@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="id">
 <head>
   <meta charset="utf-8">
@@ -256,6 +256,25 @@ body.has-results .composer-box textarea { min-height: 3.4rem; }
   font-size: 0.82rem;
 }
 .filters input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+.filters label[title] { cursor: help; }
+.filters .hint {
+  display: inline-grid;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--muted);
+  font-size: 0.62rem;
+  line-height: 1;
+}
+.version {
+  margin-left: 0.35rem;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+  vertical-align: middle;
+}
 .primary {
   padding: 9px 16px;
   background: var(--accent);
@@ -398,27 +417,6 @@ details { margin-top: 0.5rem; }
 summary { cursor: pointer; color: var(--muted); font-size: 0.86rem; }
 details p { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
 
-/* Quote panel */
-#quote-panel {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: min(46rem, 100vw);
-  overflow: auto;
-  padding: 1.25rem;
-  background: var(--surface);
-  color: var(--text);
-  border-left: 1px solid var(--line);
-  box-shadow: var(--shadow);
-  z-index: 30;
-}
-#quote-panel[hidden] { display: none; }
-#quote-panel canvas { max-width: 100%; border: 1px solid var(--line); }
-.panel-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 0.75rem; }
-.panel-header strong { overflow-wrap: anywhere; }
-#quote-text { max-width: none; }
-
 .card {
   padding: 1rem 0;
   background: transparent;
@@ -434,6 +432,41 @@ details p { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.88rem; overflo
 }
 .card > .row { margin-top: 0.5rem; }
 section { margin-top: 1.25rem; }
+
+/* Collection picker modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(0, 0, 0, 0.45);
+  z-index: 40;
+}
+.modal-backdrop[hidden] { display: none; }
+.modal {
+  width: min(30rem, 100%);
+  padding: 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+.modal h3 { margin: 0 0 0.25rem; font-size: 1.05rem; }
+.modal .field { display: grid; gap: 0.35rem; margin-top: 0.9rem; }
+.modal .field select,
+.modal .field input {
+  width: 100%;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--text);
+  font-size: 0.88rem;
+}
+.modal .new-collection { display: none; }
+.modal .new-collection.visible { display: flex; }
+.modal .modal-actions { justify-content: flex-end; margin-top: 1rem; }
   </style>
 </head>
 <body>
@@ -467,7 +500,7 @@ section { margin-top: 1.25rem; }
   <main class="page">
     <header class="search-head">
       <h1>CiteSeek</h1>
-      <p class="tagline">Uji argumenmu dengan bukti artikel ilmiah.</p>
+      <p class="tagline">Uji argumenmu dengan bukti artikel ilmiah.<span class="version">v1.1.1</span></p>
     </header>
     <form id="search-form" class="composer">
       <label class="sr-only" for="question">Pertanyaan atau argumen</label>
@@ -477,10 +510,10 @@ section { margin-top: 1.25rem; }
           <div class="filters">
             <label>Dari <input type="number" id="year-from" min="1800" max="2200" placeholder="2018"></label>
             <label>Sampai <input type="number" id="year-to" min="1800" max="2200" placeholder="2026"></label>
-            <label><input type="checkbox" id="journal-only"> Hanya jurnal</label>
-            <label><input type="checkbox" id="pdf-available"> PDF tersedia</label>
+            <label title="Menyaring hasil agar hanya menampilkan artikel jurnal ilmiah, mengecualikan preprint atau prosiding"><input type="checkbox" id="journal-only"> Hanya Jurnal <span class="hint" aria-hidden="true">?</span></label>
+            <label title="Hanya menampilkan paper yang memiliki tautan unduhan PDF langsung (Open Access)"><input type="checkbox" id="pdf-available"> PDF Tersedia <span class="hint" aria-hidden="true">?</span></label>
           </div>
-          <button type="submit" id="submit-button" class="primary">Cari &amp; jawab</button>
+          <button type="submit" id="submit-button" class="primary">Cari Paper</button>
         </div>
       </div>
       <div class="status-line"><span id="progress" class="muted"></span></div>
@@ -492,32 +525,30 @@ section { margin-top: 1.25rem; }
     </div>
     <p id="error" class="error" role="alert"></p>
     <section id="result" hidden>
-      <h2>Jawaban</h2>
-      <pre class="answer" id="answer"></pre>
       <div id="warnings" class="warnings"></div>
-      <h2>Sumber</h2>
-      <div id="sources" class="list"></div>
-      <h2>Paper</h2>
+      <h2>Paper (diurutkan berdasarkan kemiripan embedding)</h2>
       <div id="papers" class="list"></div>
     </section>
   </main>
-  <aside id="quote-panel" hidden>
-    <div class="panel-header">
-      <strong id="quote-title">Kutipan</strong>
-      <button type="button" id="quote-close">Tutup</button>
+  <div class="modal-backdrop" id="collection-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="collection-modal-title">
+      <h3 id="collection-modal-title">Simpan ke Koleksi</h3>
+      <p id="collection-modal-subtitle" class="muted"></p>
+      <label class="field" for="modal-collection-select">
+        Koleksi tujuan
+        <select id="modal-collection-select"></select>
+      </label>
+      <div class="field new-collection" id="modal-new-collection">
+        <label for="modal-new-collection-name">Nama koleksi baru</label>
+        <input type="text" id="modal-new-collection-name" placeholder="Misal: Tinjauan Memori Kerja" maxlength="255">
+      </div>
+      <p id="modal-status" class="muted" role="status"></p>
+      <div class="row modal-actions">
+        <button type="button" id="modal-cancel">Batal</button>
+        <button type="button" id="modal-confirm" class="primary">Simpan</button>
+      </div>
     </div>
-    <p id="quote-meta" class="muted"></p>
-    <pre class="answer" id="quote-text"></pre>
-    <p id="quote-message" class="muted"></p>
-    <canvas id="quote-canvas"></canvas>
-  </aside>
-  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
-  <script>
-    if (window.pdfjsLib) {
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
-        "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
-    }
-  </script>
+  </div>
   <script>
     /* Theme manager */
     (() => {
@@ -561,18 +592,18 @@ section { margin-top: 1.25rem; }
     const progressEl = document.getElementById("progress");
     const errorEl = document.getElementById("error");
     const resultEl = document.getElementById("result");
-    const answerEl = document.getElementById("answer");
     const warningsEl = document.getElementById("warnings");
-    const sourcesEl = document.getElementById("sources");
     const papersEl = document.getElementById("papers");
-    const quotePanel = document.getElementById("quote-panel");
-    const quoteTitle = document.getElementById("quote-title");
-    const quoteMeta = document.getElementById("quote-meta");
-    const quoteText = document.getElementById("quote-text");
-    const quoteMessage = document.getElementById("quote-message");
-    const quoteCanvas = document.getElementById("quote-canvas");
+    const collectionModal = document.getElementById("collection-modal");
+    const modalSubtitle = document.getElementById("collection-modal-subtitle");
+    const modalSelect = document.getElementById("modal-collection-select");
+    const modalNewRow = document.getElementById("modal-new-collection");
+    const modalNewName = document.getElementById("modal-new-collection-name");
+    const modalStatus = document.getElementById("modal-status");
+    const modalConfirm = document.getElementById("modal-confirm");
+    const modalCancel = document.getElementById("modal-cancel");
     let collections = [];
-    let quoteToken = 0;
+    let pendingSave = null;
 
     document.querySelectorAll("#prompt-chips .chip").forEach((chip) => {
       chip.addEventListener("click", () => {
@@ -609,30 +640,6 @@ section { margin-top: 1.25rem; }
       }
     }
 
-    function addCollectionOption(select, collection) {
-      const option = el("option", collection.name);
-      option.value = collection.id;
-      const newOption = select.querySelector('option[value="__new__"]');
-      if (newOption) select.insertBefore(option, newOption);
-      else select.appendChild(option);
-    }
-
-    function fillCollectionSelect(select) {
-      clear(select);
-      const placeholder = el("option", "Pilih koleksi...");
-      placeholder.value = "";
-      placeholder.disabled = true;
-      placeholder.selected = collections.length === 0;
-      select.appendChild(placeholder);
-
-      for (const collection of collections) addCollectionOption(select, collection);
-      if (collections.length > 0) select.value = collections[0].id;
-
-      const newOption = el("option", "+ Koleksi baru...");
-      newOption.value = "__new__";
-      select.appendChild(newOption);
-    }
-
     async function loadCollections() {
       const response = await fetch("/api/collections");
       const data = await response.json();
@@ -640,16 +647,61 @@ section { margin-top: 1.25rem; }
       collections = data.collections || [];
     }
 
-    async function resolveCollection(select) {
-      if (!select.value) {
-        select.focus();
-        throw new Error("Pilih koleksi tujuan terlebih dahulu.");
+    function syncNewCollectionField() {
+      const isNew = modalSelect.value === "__new__";
+      modalNewRow.classList.toggle("visible", isNew);
+      if (isNew) modalNewName.focus();
+    }
+
+    function fillModalSelect(selectedId) {
+      clear(modalSelect);
+      for (const collection of collections) {
+        const option = el("option", collection.name);
+        option.value = collection.id;
+        modalSelect.appendChild(option);
       }
-      if (select.value !== "__new__") return select.value;
-      const name = window.prompt("Nama koleksi baru:");
-      if (!name || !name.trim()) {
-        select.value = collections.length > 0 ? collections[0].id : "";
-        return null;
+      const newOption = el("option", "+ Koleksi baru...");
+      newOption.value = "__new__";
+      modalSelect.appendChild(newOption);
+      if (selectedId) modalSelect.value = selectedId;
+      else if (collections.length > 0) modalSelect.value = collections[0].id;
+      else modalSelect.value = "__new__";
+      syncNewCollectionField();
+    }
+
+    async function openSaveModal(paper, button, statusEl) {
+      pendingSave = { paper, button, statusEl };
+      const hasPdf = Boolean(safeHttpUrl(paper.pdf_url));
+      modalSubtitle.textContent = hasPdf
+        ? "Pilih koleksi tujuan. PDF akan diunduh, teks per halaman diekstrak, lalu di-embed."
+        : "PDF tidak tersedia. Metadata (judul, penulis, tahun, jurnal, DOI/URL) dan abstrak akan disimpan.";
+      modalStatus.textContent = "";
+      modalStatus.className = "muted";
+      modalNewName.value = "";
+      modalConfirm.disabled = false;
+      button.disabled = true;
+      try {
+        await loadCollections();
+      } catch (err) {
+        modalStatus.className = "error";
+        modalStatus.textContent = err instanceof Error ? err.message : String(err);
+      }
+      fillModalSelect();
+      collectionModal.hidden = false;
+      if (modalSelect.value !== "__new__") modalSelect.focus();
+    }
+
+    function closeSaveModal() {
+      collectionModal.hidden = true;
+      if (pendingSave) pendingSave.button.disabled = false;
+      pendingSave = null;
+    }
+
+    async function createCollectionFromModal() {
+      const name = modalNewName.value.trim();
+      if (!name) {
+        modalNewName.focus();
+        throw new Error("Nama koleksi baru wajib diisi.");
       }
       const response = await fetch("/api/collections", {
         method: "POST",
@@ -659,10 +711,7 @@ section { margin-top: 1.25rem; }
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Gagal membuat koleksi.");
       collections.push(data.collection);
-      for (const other of document.querySelectorAll(".collection-select")) {
-        addCollectionOption(other, data.collection);
-      }
-      select.value = data.collection.id;
+      fillModalSelect(data.collection.id);
       return data.collection.id;
     }
 
@@ -670,89 +719,6 @@ section { margin-top: 1.25rem; }
       clear(node);
       for (const warning of warnings || []) {
         node.appendChild(el("p", warning));
-      }
-    }
-
-    async function openQuote(paper, citation) {
-      quotePanel.hidden = false;
-      const token = ++quoteToken;
-      quoteTitle.textContent = paper.title || "Kutipan";
-      quoteMeta.textContent = citation.page
-        ? "Halaman " + citation.page
-        : citation.is_abstract
-          ? "Sumber hanya abstrak"
-          : "Halaman tidak tersedia";
-      quoteText.textContent = citation.text || "";
-      quoteMessage.textContent = "";
-      quoteCanvas.width = 0;
-      quoteCanvas.height = 0;
-      const pageNumber = citation.page;
-      if (citation.is_abstract || !pageNumber) {
-        quoteMessage.textContent = citation.is_abstract
-          ? "Sumber ini hanya berupa abstrak; tidak ada halaman PDF yang dapat ditampilkan."
-          : "Nomor halaman tidak tersedia untuk kutipan ini.";
-        return;
-      }
-      if (!paper.id) {
-        quoteMessage.textContent = "Paper tidak memiliki id untuk membuka PDF.";
-        return;
-      }
-      if (!window.pdfjsLib) {
-        quoteMessage.textContent = "Pemuat PDF.js tidak tersedia; periksa koneksi ke CDN.";
-        return;
-      }
-      quoteMessage.textContent = "Memuat PDF...";
-      try {
-        const pdf = await window.pdfjsLib.getDocument(
-          "/api/papers/" + encodeURIComponent(paper.id) + "/pdf"
-        ).promise;
-        if (token !== quoteToken) return;
-        const page = await pdf.getPage(pageNumber);
-        if (token !== quoteToken) return;
-        const viewport = page.getViewport({ scale: 1.2 });
-        quoteCanvas.width = Math.floor(viewport.width);
-        quoteCanvas.height = Math.floor(viewport.height);
-        const context = quoteCanvas.getContext("2d");
-        await page.render({ canvasContext: context, viewport }).promise;
-        if (token !== quoteToken) return;
-        quoteMessage.textContent = "Halaman " + pageNumber;
-      } catch (err) {
-        if (token !== quoteToken) return;
-        quoteMessage.textContent =
-          "PDF tidak dapat dimuat: " + (err instanceof Error ? err.message : String(err));
-      }
-    }
-
-    function renderSources(sources) {
-      clear(sourcesEl);
-      if (!sources || sources.length === 0) {
-        sourcesEl.appendChild(el("p", "Tidak ada sumber yang lolos validasi sitasi.", "muted"));
-        return;
-      }
-      for (const group of sources) {
-        const card = el("div", null, "card");
-        const paper = group.paper || {};
-        card.appendChild(el("strong", paper.title || "(tanpa judul)"));
-        const meta = [paper.journal, paper.year, paper.doi ? "DOI: " + paper.doi : null]
-          .filter(Boolean)
-          .join(" · ");
-        if (meta) card.appendChild(el("div", meta, "muted"));
-        const citations = el("div", null, "row");
-        for (const citation of group.citations || []) {
-          const label = citation.page
-            ? "[" + citation.key + ", hal. " + citation.page + "]"
-            : "[" + citation.key + "]";
-          const button = el(
-            "button",
-            label + (citation.is_abstract ? " (hanya abstrak)" : ""),
-            "citation"
-          );
-          button.type = "button";
-          button.addEventListener("click", () => openQuote(paper, citation));
-          citations.appendChild(button);
-        }
-        card.appendChild(citations);
-        sourcesEl.appendChild(card);
       }
     }
 
@@ -765,12 +731,15 @@ section { margin-top: 1.25rem; }
       for (const paper of papers) {
         const card = el("div", null, "card");
         card.appendChild(el("strong", paper.title || "(tanpa judul)"));
+        const pdfUrl = safeHttpUrl(paper.pdf_url);
         if (paper.is_preprint) card.appendChild(el("span", "preprint", "badge"));
-        if (paper.abstract_only) card.appendChild(el("span", "hanya abstrak", "badge"));
+        card.appendChild(
+          el("span", pdfUrl ? "PDF Tersedia" : "Abstrak / Metadata Saja", "badge")
+        );
         card.appendChild(el("div", (paper.authors || []).join(", "), "muted"));
         const meta = [paper.journal, paper.year].filter(Boolean).join(" · ");
         if (meta) card.appendChild(el("div", meta, "muted"));
-        const links = el("div");
+        const links = el("div", null, "row");
         if (paper.doi) {
           const doi = el("a", "DOI: " + paper.doi);
           doi.href = "https://doi.org/" + encodeURI(paper.doi);
@@ -779,13 +748,21 @@ section { margin-top: 1.25rem; }
           links.appendChild(doi);
           links.appendChild(document.createTextNode(" "));
         }
-        const pdfUrl = safeHttpUrl(paper.pdf_url);
         if (pdfUrl) {
           const link = el("a", "PDF");
           link.href = pdfUrl;
           link.target = "_blank";
           link.rel = "noopener noreferrer";
           links.appendChild(link);
+        } else {
+          const openUrl = safeHttpUrl(paper.url);
+          if (openUrl) {
+            const link = el("a", "Buka Tautan");
+            link.href = openUrl;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            links.appendChild(link);
+          }
         }
         card.appendChild(links);
         if (paper.id) {
@@ -803,84 +780,17 @@ section { margin-top: 1.25rem; }
           card.appendChild(exportRow);
         }
         const controls = el("div", null, "row");
-        const select = el("select", null, "collection-select");
-        select.setAttribute("aria-label", "Koleksi tujuan");
-        fillCollectionSelect(select);
-        controls.appendChild(select);
         const status = el("span", "", "muted");
-        if (pdfUrl) {
-          const save = el("button", "Simpan PDF");
-          save.type = "button";
-          save.addEventListener("click", async () => {
-            save.disabled = true;
-            status.textContent = "Menyimpan...";
-            status.className = "muted";
-            try {
-              const collectionId = await resolveCollection(select);
-              if (!collectionId) {
-                status.textContent = "";
-                return;
-              }
-              const response = await fetch(
-                "/api/collections/" + encodeURIComponent(collectionId) + "/papers",
-                {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify(paper),
-                }
-              );
-              const data = await response.json();
-              if (!response.ok) throw new Error(data.error || "Gagal menyimpan paper.");
-              status.textContent = "Tersimpan.";
-            } catch (err) {
-              status.className = "error";
-              status.textContent = err instanceof Error ? err.message : String(err);
-            } finally {
-              save.disabled = false;
-            }
+        const save = el("button", pdfUrl ? "Unduh PDF ke Koleksi" : "Simpan ke Koleksi");
+        save.type = "button";
+        save.addEventListener("click", () => {
+          openSaveModal(paper, save, status).catch((err) => {
+            status.className = "error";
+            status.textContent = err instanceof Error ? err.message : String(err);
+            save.disabled = false;
           });
-          controls.appendChild(save);
-        } else {
-          const upload = el("button", "Upload PDF");
-          upload.type = "button";
-          const fileInput = el("input");
-          fileInput.type = "file";
-          fileInput.accept = "application/pdf";
-          fileInput.hidden = true;
-          upload.addEventListener("click", () => fileInput.click());
-          fileInput.addEventListener("change", async () => {
-            const file = fileInput.files && fileInput.files[0];
-            if (!file) return;
-            upload.disabled = true;
-            status.textContent = "Mengunggah...";
-            status.className = "muted";
-            try {
-              const collectionId = await resolveCollection(select);
-              if (!collectionId) {
-                status.textContent = "";
-                return;
-              }
-              const data = new FormData();
-              data.append("file", file);
-              data.append("paper", JSON.stringify(paper));
-              const response = await fetch(
-                "/api/collections/" + encodeURIComponent(collectionId) + "/upload",
-                { method: "POST", body: data }
-              );
-              const result = await response.json();
-              if (!response.ok) throw new Error(result.error || "Gagal mengunggah PDF.");
-              status.textContent = "PDF tersimpan.";
-            } catch (err) {
-              status.className = "error";
-              status.textContent = err instanceof Error ? err.message : String(err);
-            } finally {
-              upload.disabled = false;
-              fileInput.value = "";
-            }
-          });
-          controls.appendChild(upload);
-          controls.appendChild(fileInput);
-        }
+        });
+        controls.appendChild(save);
         controls.appendChild(status);
         card.appendChild(controls);
         if (paper.abstract) {
@@ -894,9 +804,7 @@ section { margin-top: 1.25rem; }
     }
 
     function renderResult(result) {
-      answerEl.textContent = result.answer || "";
       renderWarnings(warningsEl, result.warnings);
-      renderSources(result.sources);
       renderPapers(result.papers);
       resultEl.hidden = false;
       document.body.classList.add("has-results");
@@ -921,9 +829,53 @@ section { margin-top: 1.25rem; }
       }
     }
 
-    document.getElementById("quote-close").addEventListener("click", () => {
-      quoteToken += 1;
-      quotePanel.hidden = true;
+    modalSelect.addEventListener("change", syncNewCollectionField);
+    modalCancel.addEventListener("click", closeSaveModal);
+    collectionModal.addEventListener("click", (event) => {
+      if (event.target === collectionModal) closeSaveModal();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !collectionModal.hidden) closeSaveModal();
+    });
+    modalConfirm.addEventListener("click", async () => {
+      if (!pendingSave) return;
+      modalConfirm.disabled = true;
+      modalStatus.className = "muted";
+      try {
+        let collectionId = modalSelect.value;
+        if (!collectionId) {
+          modalSelect.focus();
+          throw new Error("Pilih koleksi tujuan terlebih dahulu.");
+        }
+        if (collectionId === "__new__") {
+          modalStatus.textContent = "Membuat koleksi...";
+          collectionId = await createCollectionFromModal();
+        }
+        const hasPdf = Boolean(safeHttpUrl(pendingSave.paper.pdf_url));
+        modalStatus.textContent = hasPdf
+          ? "Mengunduh PDF, mengekstrak teks, dan membuat embedding..."
+          : "Menyimpan metadata dan abstrak ke koleksi...";
+        const response = await fetch(
+          "/api/collections/" + encodeURIComponent(collectionId) + "/papers",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(pendingSave.paper),
+          }
+        );
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Gagal menyimpan paper.");
+        const saved = data.paper || {};
+        pendingSave.statusEl.className = "muted";
+        pendingSave.statusEl.textContent = saved.abstract_only
+          ? "Tersimpan sebagai abstrak/metadata di koleksi."
+          : "PDF tersimpan dan diindeks di koleksi.";
+        closeSaveModal();
+      } catch (err) {
+        modalStatus.className = "error";
+        modalStatus.textContent = err instanceof Error ? err.message : String(err);
+        modalConfirm.disabled = false;
+      }
     });
 
     form.addEventListener("submit", async (event) => {

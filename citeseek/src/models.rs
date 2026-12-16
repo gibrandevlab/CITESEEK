@@ -77,6 +77,49 @@ impl Paper {
             .as_deref()
             .is_some_and(|url| !url.trim().is_empty())
     }
+
+    /// First author used in the short author-year citation label.
+    pub fn citation_author(&self) -> String {
+        let Some(author) = self
+            .authors
+            .iter()
+            .map(|author| author.trim())
+            .find(|author| !author.is_empty())
+        else {
+            return "Anonim".to_string();
+        };
+        author.chars().take(48).collect()
+    }
+
+    pub fn citation_year(&self) -> String {
+        self.year
+            .map(|year| year.to_string())
+            .unwrap_or_else(|| "tanpa tahun".to_string())
+    }
+
+    /// `[Penulis, Tahun, hlm. X]` for full-text evidence and
+    /// `[Penulis, Tahun, Abstrak]` for abstract/metadata-only entries.
+    pub fn citation_label_pages(&self, pages: &[i32], is_abstract: bool) -> String {
+        let author = self.citation_author();
+        let year = self.citation_year();
+        if is_abstract {
+            return format!("[{author}, {year}, Abstrak]");
+        }
+        if pages.is_empty() {
+            return format!("[{author}, {year}]");
+        }
+        let pages = pages
+            .iter()
+            .map(|page| page.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("[{author}, {year}, hlm. {pages}]")
+    }
+
+    pub fn citation_label(&self, page: Option<i32>, is_abstract: bool) -> String {
+        let pages: Vec<i32> = page.into_iter().collect();
+        self.citation_label_pages(&pages, is_abstract)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

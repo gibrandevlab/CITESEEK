@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="id">
 <head>
   <meta charset="utf-8">
@@ -661,14 +661,14 @@ section { margin-top: 1.5rem; }
         if (meta) card.appendChild(el("div", meta, "muted"));
         const citations = el("div", null, "row");
         for (const citation of group.citations || []) {
-          const label = citation.page
-            ? "[" + citation.key + ", hal. " + citation.page + "]"
-            : "[" + citation.key + "]";
-          const button = el(
-            "button",
-            label + (citation.is_abstract ? " (hanya abstrak)" : ""),
-            "citation"
+          const label = citation.label || (
+            citation.page
+              ? "[" + citation.key + ", hal. " + citation.page + "]"
+              : citation.is_abstract
+                ? "[" + citation.key + ", Abstrak]"
+                : "[" + citation.key + "]"
           );
+          const button = el("button", label, "citation");
           button.type = "button";
           button.addEventListener("click", () => openQuote(paper, citation));
           citations.appendChild(button);

@@ -28,6 +28,8 @@ pub struct SourceCitation {
     pub is_abstract: bool,
     pub chunk_index: i64,
     pub text: String,
+    #[serde(default)]
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,18 +50,12 @@ fn truncate_chars(text: &str, max: usize) -> String {
 }
 
 fn citation_label(paper: &Paper, chunk: &Chunk) -> String {
-    let year = paper
-        .year
-        .map(|year| year.to_string())
-        .unwrap_or_else(|| "tanpa tahun".to_string());
-    let page = chunk
-        .page
-        .map(|page| format!(", hal. {page}"))
-        .unwrap_or_default();
-    format!(
-        "{} ({year}{page})",
-        truncate_chars(paper.title.trim(), 240)
-    )
+    paper.citation_label(chunk.page, chunk.is_abstract)
+}
+
+#[derive(Debug, Clone)]
+pub struct CitationMeta {
+    pub label: String,
 }
 
 async fn summarize_chunk(
@@ -163,10 +159,11 @@ fn citation_numbers(inner: &str) -> Option<Vec<usize>> {
 }
 
 /// Validate `[S#]` citations against keys present in the context, drop invalid
-/// keys, and append page numbers from the app's own metadata.
+/// keys, and replace each valid key with the app's author-year label
+/// (`[Penulis, Tahun, hlm. X]` or `[Penulis, Tahun, Abstrak]`).
 pub fn format_citations(
     answer: &str,
-    page_map: &HashMap<String, Option<i32>>,
+    citation_map: &HashMap<String, CitationMeta>,
 ) -> (String, Vec<String>) {
     let mut output = String::new();
     let mut used: Vec<String> = Vec::new();
@@ -182,11 +179,8 @@ pub fn format_citations(
                 if let Some(numbers) = citation_numbers(inner) {
                     for number in numbers {
                         let key = format!("S{number}");
-                        if let Some(page) = page_map.get(&key) {
-                            match page {
-                                Some(page) => output.push_str(&format!("[{key}, hal. {page}]")),
-                                None => output.push_str(&format!("[{key}]")),
-                            }
+                        if let Some(meta) = citation_map.get(&key) {
+                            output.push_str(&meta.label);
                             if !used.contains(&key) {
                                 used.push(key);
                             }
@@ -221,6 +215,9 @@ fn build_sources(entries: &[(String, EvidenceItem)], used: &[String]) -> Vec<Sou
             is_abstract: item.chunk.is_abstract,
             chunk_index: item.chunk.chunk_index,
             text: item.chunk.text.clone(),
+            label: item
+                .paper
+                .citation_label(item.chunk.page, item.chunk.is_abstract),
         };
         let same_paper = |group: &SourceGroup| match (&group.paper.id, &item.paper.id) {
             (Some(left), Some(right)) => left == right,
@@ -312,11 +309,20 @@ pub async fn answer_question(
             answer_length,
         ))])
         .await?;
-    let page_map: HashMap<String, Option<i32>> = kept
+    let citation_map: HashMap<String, CitationMeta> = kept
         .iter()
-        .map(|(key, item, _)| (key.clone(), item.chunk.page))
+        .map(|(key, item, _)| {
+            (
+                key.clone(),
+                CitationMeta {
+                    label: item
+                        .paper
+                        .citation_label(item.chunk.page, item.chunk.is_abstract),
+                },
+            )
+        })
         .collect();
-    let (answer, used) = format_citations(&answer_raw, &page_map);
+    let (answer, used) = format_citations(&answer_raw, &citation_map);
     if used.is_empty() {
         return Ok(AnswerResult {
             answer: NO_EVIDENCE_MESSAGE.to_string(),
@@ -341,31 +347,42 @@ mod tests {
     use super::*;
     use crate::models::Source;
 
-    fn page_map(pairs: &[(&str, Option<i32>)]) -> HashMap<String, Option<i32>> {
+    fn citation_map(pairs: &[(&str, &str)]) -> HashMap<String, CitationMeta> {
         pairs
             .iter()
-            .map(|(key, page)| ((*key).to_string(), *page))
+            .map(|(key, label)| {
+                (
+                    (*key).to_string(),
+                    CitationMeta {
+                        label: (*label).to_string(),
+                    },
+                )
+            })
             .collect()
     }
 
     #[test]
-    fn citations_drop_unknown_keys_and_add_page_numbers() {
-        let pages = page_map(&[("S1", Some(5)), ("S2", None), ("S3", Some(7))]);
+    fn citations_drop_unknown_keys_and_use_author_year_labels() {
+        let citations = citation_map(&[
+            ("S1", "[Penulis A, 2024, hlm. 5]"),
+            ("S2", "[Penulis B, 2023, Abstrak]"),
+            ("S3", "[Penulis C, 2022, hlm. 7]"),
+        ]);
         let (answer, used) = format_citations(
             "A [S1] B [S9] C [S2][S3] D [S1, S2] E [1].",
-            &pages,
+            &citations,
         );
         assert_eq!(
             answer,
-            "A [S1, hal. 5] B  C [S2][S3, hal. 7] D [S1, hal. 5][S2] E [1]."
+            "A [Penulis A, 2024, hlm. 5] B  C [Penulis B, 2023, Abstrak][Penulis C, 2022, hlm. 7] D [Penulis A, 2024, hlm. 5][Penulis B, 2023, Abstrak] E [1]."
         );
         assert_eq!(used, vec!["S1", "S2", "S3"]);
     }
 
     #[test]
     fn answer_with_only_unknown_citations_has_no_used_keys() {
-        let pages = page_map(&[("S1", Some(2))]);
-        let (_, used) = format_citations("Tidak ada bukti [S8][S9].", &pages);
+        let citations = citation_map(&[("S1", "[Penulis A, 2024, hlm. 2]")]);
+        let (_, used) = format_citations("Tidak ada bukti [S8][S9].", &citations);
         assert!(used.is_empty());
     }
 
@@ -423,9 +440,14 @@ mod tests {
         assert_eq!(groups[0].citations.len(), 2);
         assert_eq!(groups[0].citations[0].page, Some(3));
         assert_eq!(groups[0].citations[1].page, Some(9));
+        assert_eq!(
+            groups[0].citations[0].label,
+            "[Anonim, 2024, hlm. 3]"
+        );
         assert_eq!(groups[1].paper.id.as_deref(), Some("paper-b"));
         assert!(groups[1].citations[0].is_abstract);
         assert_eq!(groups[1].citations[0].page, None);
+        assert_eq!(groups[1].citations[0].label, "[Anonim, 2023, Abstrak]");
     }
 
     #[test]

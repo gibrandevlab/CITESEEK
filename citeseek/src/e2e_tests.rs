@@ -213,7 +213,7 @@ async fn mocked_end_to_end_search_save_upload_chat_and_quote() {
         serde_json::from_str(chat_job.result_json.as_deref().unwrap()).unwrap();
     assert_eq!(chat_result.standalone_question, question);
     assert!(
-        chat_result.answer.contains("[S1, hal. 1]"),
+        chat_result.answer.contains("[Penulis Uji, 2025, hlm. 1]"),
         "{}",
         chat_result.answer
     );
@@ -231,6 +231,7 @@ async fn mocked_end_to_end_search_save_upload_chat_and_quote() {
     );
     let citation = &chat_result.sources[0].citations[0];
     assert_eq!(citation.page, Some(1));
+    assert_eq!(citation.label, "[Penulis Uji, 2025, hlm. 1]");
     assert!(citation.text.contains("Kafein meningkatkan memori kerja"));
     assert!(!citation.is_abstract);
 

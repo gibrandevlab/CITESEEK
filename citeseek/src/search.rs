@@ -1,10 +1,7 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
 
-use crate::answer::{self, AnswerResult, EvidenceItem, SourceGroup};
+use crate::answer::SourceGroup;
 use crate::embeddings::EmbeddingClient;
 use crate::errors::AppError;
 use crate::history;
@@ -15,10 +12,7 @@ use crate::store;
 use crate::vector::{InMemoryVectorStore, VectorRecord, VectorStore};
 use crate::AppState;
 
-const PREFILTER_LIMIT: usize = 40;
-const MAX_SELECTED_PAPERS: usize = 10;
-const MAX_RETRIEVED_CHUNKS: usize = 12;
-const DEFAULT_ANSWER_LENGTH: &str = "ringkas dan padat";
+const MAX_RANKED_PAPERS: usize = 25;
 const SEARCH_SOURCES: &[Source] = &[
     Source::OpenAlex,
     Source::Crossref,
@@ -74,8 +68,12 @@ pub struct SearchRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResponse {
     pub question: String,
+    /// Search no longer performs automatic LLM analysis; this stays empty so
+    /// older clients/history payloads keep their shape.
+    #[serde(default)]
     pub answer: String,
     pub papers: Vec<Paper>,
+    #[serde(default)]
     pub sources: Vec<SourceGroup>,
     pub warnings: Vec<String>,
     #[serde(default)]
@@ -119,30 +117,32 @@ async fn progress(state: &AppState, job_id: &str, message: &str) {
     }
 }
 
-async fn prefilter_by_embedding(
+fn paper_embedding_text(paper: &Paper) -> String {
+    let mut text = paper.title.clone();
+    if let Some(abstract_text) = &paper.abstract_text {
+        text.push('\n');
+        text.push_str(abstract_text);
+    }
+    truncate_chars(&text, 4000)
+}
+
+/// Rank candidate papers by cosine similarity between the question embedding
+/// and each paper's title+abstract embedding. This replaces the old LLM
+/// screening step and keeps ranking lightweight.
+async fn rank_by_embedding(
     embed: &EmbeddingClient,
-    query_vector: &[f32],
+    query: &str,
     candidates: Vec<Paper>,
-    limit: usize,
 ) -> Result<Vec<Paper>, AppError> {
-    if candidates.len() <= limit {
+    if candidates.is_empty() {
         return Ok(candidates);
     }
-    let texts: Vec<String> = candidates
-        .iter()
-        .map(|paper| {
-            let mut text = paper.title.clone();
-            if let Some(abstract_text) = &paper.abstract_text {
-                text.push('\n');
-                text.push_str(abstract_text);
-            }
-            truncate_chars(&text, 4000)
-        })
-        .collect();
+    let query_vector = embed.embed_one(query).await?;
+    let texts: Vec<String> = candidates.iter().map(paper_embedding_text).collect();
     let vectors = embed.embed(&texts).await?;
     if vectors.len() != candidates.len() {
         return Err(AppError::InvalidResponse(format!(
-            "jumlah vektor prefilter {} tidak cocok dengan kandidat {}",
+            "jumlah vektor ranking {} tidak cocok dengan kandidat {}",
             vectors.len(),
             candidates.len()
         )));
@@ -161,14 +161,11 @@ async fn prefilter_by_embedding(
         .collect();
     let mut store = InMemoryVectorStore::default();
     store.add(records);
-    let hits = store.search(query_vector, None, limit);
-    let mut selected = Vec::new();
-    for hit in hits {
-        if let Some(paper) = candidates.get(hit.chunk_id as usize) {
-            selected.push(paper.clone());
-        }
-    }
-    Ok(selected)
+    let hits = store.search(&query_vector, None, candidates.len());
+    Ok(hits
+        .into_iter()
+        .filter_map(|hit| candidates.get(hit.chunk_id as usize).cloned())
+        .collect())
 }
 
 async fn run_search_inner(
@@ -234,283 +231,58 @@ async fn run_search_inner(
         ));
     }
 
-    let mut query_vector: Option<Vec<f32>> = None;
-    if candidates.len() > PREFILTER_LIMIT {
-        progress(
-            state,
-            job_id,
-            &format!(
-                "menyaring {} kandidat berdasarkan kemiripan embedding",
-                candidates.len()
-            ),
-        )
-        .await;
-        let vector = state.embed.embed_one(&question).await?;
-        candidates = prefilter_by_embedding(
-            &state.embed,
-            &vector,
-            candidates,
-            PREFILTER_LIMIT,
-        )
-        .await?;
-        query_vector = Some(vector);
-    }
-
-    progress(state, job_id, "memilih paper yang paling relevan").await;
-    let selected = state
-        .llm
-        .rerank_papers(&question, &candidates, MAX_SELECTED_PAPERS)
-        .await?;
-    if selected.is_empty() {
-        return Err(AppError::NotFound(
-            "model tidak memilih paper yang relevan".to_string(),
-        ));
-    }
-
-    let total_selected = selected.len();
     progress(
         state,
         job_id,
-        &format!("membaca 0 dari {total_selected} paper"),
+        &format!(
+            "menghitung skor kemiripan dan mengurutkan {} paper",
+            candidates.len()
+        ),
     )
     .await;
-    let mut ingested_papers: Vec<Paper> = Vec::new();
-    for (index, mut paper) in selected.into_iter().enumerate() {
-        ensure_paper_id(&mut paper);
-        let paper_id = paper
-            .id
-            .clone()
-            .ok_or_else(|| AppError::Internal("paper tanpa id setelah normalisasi".to_string()))?;
-        let stored = store::get_paper(&state.db, &paper_id).await.ok().flatten();
-        let has_pdf = paper
-            .pdf_url
-            .as_deref()
-            .is_some_and(|url| !url.trim().is_empty());
-        let mut final_paper: Option<Paper> = None;
-        if let Some(stored_paper) = &stored {
-            let already = store::paper_ingested(&state.db, &paper_id, state.embed.model()).await?;
-            if already && (!stored_paper.abstract_only || !has_pdf) {
-                final_paper = Some(stored_paper.clone());
-            }
-        }
-
-        if final_paper.is_none() {
-            let mut pdf_failed = false;
-            if let Some(url) = paper
-                .pdf_url
-                .clone()
-                .filter(|url| !url.trim().is_empty())
-            {
-                match ingestion::ingest_pdf_url(
-                    &state.http,
-                    Path::new(&state.config.data_dir),
-                    &state.db,
-                    &state.embed,
-                    &state.converter,
-                    &mut paper,
-                    &url,
-                )
-                .await
-                {
-                    Ok(result) => {
-                        tracing::debug!(
-                            file_hash = %result.file_hash,
-                            chunk_count = result.chunk_count,
-                            used_abstract = result.used_abstract,
-                            "paper berhasil dibaca"
-                        );
-                        final_paper = Some(paper.clone());
-                    }
-                    Err(err) => {
-                        pdf_failed = true;
-                        warnings.push(format!(
-                            "gagal membaca PDF \"{}\": {err}",
-                            truncate_chars(&paper.title, 80)
-                        ));
-                    }
-                }
-            }
-            if final_paper.is_none()
-                && paper
-                    .abstract_text
-                    .as_deref()
-                    .is_some_and(|text| !text.trim().is_empty())
-            {
-                match ingestion::ingest_abstract(&state.db, &state.embed, &mut paper).await {
-                    Ok(_) => {
-                        if pdf_failed {
-                            warnings.push(format!(
-                                "memakai abstrak untuk \"{}\"",
-                                truncate_chars(&paper.title, 80)
-                            ));
-                        }
-                        final_paper = Some(paper.clone());
-                    }
-                    Err(err) => warnings.push(format!(
-                        "gagal memakai abstrak \"{}\": {err}",
-                        truncate_chars(&paper.title, 80)
-                    )),
-                }
-            }
-            if final_paper.is_none() {
-                warnings.push(format!(
-                    "paper dilewati karena tidak ada teks yang bisa dibaca: \"{}\"",
-                    truncate_chars(&paper.title, 80)
-                ));
-            }
-        }
-        if let Some(final_paper) = final_paper {
-            ingested_papers.push(final_paper);
-        }
-        progress(
-            state,
-            job_id,
-            &format!("membaca {} dari {total_selected} paper", index + 1),
-        )
-        .await;
-    }
-    if ingested_papers.is_empty() {
-        return Err(AppError::BadRequest(format!(
-            "tidak ada paper yang berhasil dibaca{}",
-            if warnings.is_empty() {
-                String::new()
-            } else {
-                format!(": {}", warnings.join("; "))
-            }
-        )));
-    }
-
-    progress(state, job_id, "mencari kutipan yang relevan").await;
-    let mut final_papers: Vec<Paper> = Vec::new();
-    let mut papers_by_id: HashMap<String, Paper> = HashMap::new();
-    for paper in &ingested_papers {
-        let Some(id) = paper.id.clone() else { continue };
-        let resolved = store::get_paper(&state.db, &id)
-            .await?
-            .unwrap_or_else(|| paper.clone());
-        papers_by_id.insert(id.clone(), resolved.clone());
-        final_papers.push(resolved);
-    }
-    let paper_ids: Vec<String> = final_papers
-        .iter()
-        .filter_map(|paper| paper.id.clone())
-        .collect();
-    let filters_json = serde_json::to_string(&request.filters)
-        .unwrap_or_else(|_| "{}".to_string());
-    if !request.rerun
-        && let Some(entry) = history::find_reusable(
-            &state.db,
-            &history::ReuseKey {
-                collection_id: None,
-                kind: "search",
-                question: &question,
-                filters_json: Some(&filters_json),
-                llm_model: &state.config.llm_model,
-                embed_model: &state.config.embed_model,
-                paper_ids: &paper_ids,
-            },
-        )
-        .await?
-    {
-        let sources = history::parse_sources(&entry)?;
-        return Ok(SearchResponse {
-            question,
-            answer: entry.answer,
-            papers: final_papers,
-            sources,
-            warnings,
-            reused: true,
-        });
-    }
-    let query_vector = match query_vector {
-        Some(vector) => vector,
-        None => state.embed.embed_one(&question).await?,
-    };
-    let stored_chunks =
-        store::load_chunks_with_vectors(&state.db, &paper_ids, state.embed.model()).await?;
-    let records: Vec<VectorRecord> = stored_chunks
-        .iter()
-        .map(|stored| VectorRecord {
-            chunk_id: stored.chunk.id,
-            paper_id: stored.chunk.paper_id.clone(),
-            vector: stored.vector.clone(),
-        })
-        .collect();
-    let mut vector_store = InMemoryVectorStore::default();
-    vector_store.add(records);
-    let allowed: HashSet<String> = paper_ids.iter().cloned().collect();
-    let hits = vector_store.search(&query_vector, Some(&allowed), MAX_RETRIEVED_CHUNKS);
-    let chunk_by_id: HashMap<i64, &store::StoredChunk> = stored_chunks
-        .iter()
-        .map(|stored| (stored.chunk.id, stored))
-        .collect();
-    let mut evidence: Vec<EvidenceItem> = Vec::new();
-    for hit in hits {
-        let Some(stored) = chunk_by_id.get(&hit.chunk_id) else {
-            continue;
-        };
-        let Some(paper) = papers_by_id.get(&stored.chunk.paper_id) else {
-            continue;
-        };
-        evidence.push(EvidenceItem {
-            chunk: stored.chunk.clone(),
-            paper: paper.clone(),
-        });
-    }
-
-    progress(state, job_id, "menyusun jawaban").await;
-    let answer_length = request
-        .answer_length
-        .as_deref()
-        .map(str::trim)
-        .filter(|length| !length.is_empty())
-        .unwrap_or(DEFAULT_ANSWER_LENGTH);
-    let answer_result: AnswerResult =
-        answer::answer_question(&state.llm, &question, answer_length, evidence).await?;
-    warnings.extend(answer_result.warnings);
+    let mut ranked = rank_by_embedding(&state.embed, &question, candidates).await?;
+    ranked.truncate(MAX_RANKED_PAPERS);
 
     Ok(SearchResponse {
         question,
-        answer: answer_result.answer,
-        papers: final_papers,
-        sources: answer_result.sources,
+        answer: String::new(),
+        papers: ranked,
+        sources: Vec::new(),
         warnings,
         reused: false,
     })
 }
 
-/// Run the search-and-answer pipeline for a job, recording progress and result
-/// in MySQL. Errors are stored on the job instead of escaping the task.
+/// Run the search pipeline for a job, recording progress and result in
+/// SQLite. Errors are stored on the job instead of escaping the task.
 pub async fn run_search_job(state: AppState, job_id: String, request: SearchRequest) {
     match run_search_inner(&state, &job_id, &request).await {
         Ok(response) => match serde_json::to_string(&response) {
             Ok(result_json) => {
-                if !response.reused {
-                    let filters_json = serde_json::to_string(&request.filters)
-                        .unwrap_or_else(|_| "{}".to_string());
-                    let paper_ids: Vec<String> = response
-                        .papers
-                        .iter()
-                        .filter_map(|paper| paper.id.clone())
-                        .collect();
-                    if let Err(err) = history::save_history(
-                        &state.db,
-                        history::NewHistory {
-                            kind: "search".to_string(),
-                            collection_id: None,
-                            question: response.question.clone(),
-                            answer: response.answer.clone(),
-                            sources: response.sources.clone(),
-                            filters_json: Some(filters_json),
-                            llm_model: Some(state.config.llm_model.clone()),
-                            embed_model: Some(state.config.embed_model.clone()),
-                            paper_ids,
-                        },
-                    )
-                    .await
-                    {
-                        tracing::warn!(job_id, error = %err, "gagal menyimpan riwayat pencarian");
-                    }
+                let filters_json =
+                    serde_json::to_string(&request.filters).unwrap_or_else(|_| "{}".to_string());
+                let paper_ids: Vec<String> = response
+                    .papers
+                    .iter()
+                    .filter_map(|paper| paper.id.clone())
+                    .collect();
+                if let Err(err) = history::save_history(
+                    &state.db,
+                    history::NewHistory {
+                        kind: "search".to_string(),
+                        collection_id: None,
+                        question: response.question.clone(),
+                        answer: response.answer.clone(),
+                        sources: response.sources.clone(),
+                        filters_json: Some(filters_json),
+                        llm_model: Some(state.config.llm_model.clone()),
+                        embed_model: Some(state.config.embed_model.clone()),
+                        paper_ids,
+                    },
+                )
+                .await
+                {
+                    tracing::warn!(job_id, error = %err, "gagal menyimpan riwayat pencarian");
                 }
                 if let Err(err) =
                     store::finish_job(&state.db, &job_id, "selesai", &result_json).await
@@ -519,8 +291,13 @@ pub async fn run_search_job(state: AppState, job_id: String, request: SearchRequ
                 }
             }
             Err(err) => {
-                if let Err(db_err) =
-                    store::fail_job(&state.db, &job_id, "gagal", &format!("gagal serialisasi hasil: {err}")).await
+                if let Err(db_err) = store::fail_job(
+                    &state.db,
+                    &job_id,
+                    "gagal",
+                    &format!("gagal serialisasi hasil: {err}"),
+                )
+                .await
                 {
                     tracing::error!(job_id, error = %db_err, "gagal menyimpan error job");
                 }
@@ -544,7 +321,6 @@ mod tests {
     use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
     use crate::config::Config;
-    use crate::ingestion::{PageChunk, PdfConverter};
 
     struct LlmResponder;
 
@@ -563,12 +339,6 @@ mod tests {
                 .unwrap_or_default();
             let content = if combined.contains("diverse search queries") {
                 r#"["kafein memori kerja"]"#.to_string()
-            } else if combined.contains("screening literature") {
-                r#"{"selected":[{"key":"P1","relevance":9,"reason":"relevan"}]}"#.to_string()
-            } else if combined.contains("extract evidence") {
-                r#"{"summary":"Kafein meningkatkan memori kerja.","relevance_score":9}"#.to_string()
-            } else if combined.contains("Answer the question using ONLY") {
-                "Kafein meningkatkan memori kerja [S1].".to_string()
             } else {
                 "{}".to_string()
             };
@@ -596,7 +366,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mocked_search_ingests_downloads_and_cites_pages() {
+    async fn mocked_search_returns_ranked_papers_without_llm_answer() {
         let Some(pool) = test_pool().await else {
             eprintln!("tes pipeline dilewati: gagal membuat database SQLite");
             return;
@@ -632,11 +402,6 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .and(path("/paper.pdf"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"%PDF-1.7\nmock"))
-            .mount(&server)
-            .await;
         Mock::given(method("POST"))
             .and(path("/v1/chat/completions"))
             .respond_with(LlmResponder)
@@ -668,11 +433,7 @@ mod tests {
             "DATA_DIR" => Some(data_dir.clone()),
             _ => None,
         });
-        let mut state = AppState::from_config(config, pool.clone()).unwrap();
-        state.converter = PdfConverter::mock(vec![PageChunk {
-            page: 1,
-            markdown: "Kafein meningkatkan memori kerja pada partisipan. ".repeat(30),
-        }]);
+        let state = AppState::from_config(config, pool.clone()).unwrap();
         let job_id = store::create_job(&pool, "search").await.unwrap();
         let request = SearchRequest {
             question: "Apakah kafein meningkatkan memori kerja?".to_string(),
@@ -687,13 +448,14 @@ mod tests {
         assert_eq!(job.message, "selesai");
         let result: SearchResponse =
             serde_json::from_str(job.result_json.as_deref().unwrap()).unwrap();
-        assert!(result.answer.contains("[S1, hal. 1]"), "{}", result.answer);
+        assert!(result.answer.is_empty(), "pencarian tidak boleh menganalisis LLM");
+        assert!(result.sources.is_empty());
         assert_eq!(result.papers.len(), 1);
         assert_eq!(result.papers[0].id.as_deref(), Some(paper_id.as_str()));
-        assert!(!result.papers[0].abstract_only);
-        assert_eq!(result.sources.len(), 1);
-        assert_eq!(result.sources[0].citations[0].page, Some(1));
-        assert_eq!(result.sources[0].citations[0].key, "S1");
+        assert_eq!(
+            result.papers[0].pdf_url.as_deref(),
+            Some(pdf_url.as_str())
+        );
         assert!(
             result
                 .warnings
@@ -707,9 +469,20 @@ mod tests {
             "peringatan sumber lain harus tetap dilaporkan: {:?}",
             result.warnings
         );
+        let chunk_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chunks WHERE paper_id = ?")
+            .bind(&paper_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(chunk_count, 0, "pencarian tidak boleh mengunduh/embed PDF");
 
         sqlx::query("DELETE FROM jobs WHERE id = ?")
             .bind(&job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM history WHERE question = ?")
+            .bind("Apakah kafein meningkatkan memori kerja?")
             .execute(&pool)
             .await
             .unwrap();

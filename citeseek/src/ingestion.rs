@@ -35,6 +35,7 @@ pub struct ChunkDraft {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)] // Fields are useful for diagnostics/tests even when callers ignore them.
 pub struct IngestResult {
     pub file_hash: String,
     pub chunk_count: usize,
@@ -458,7 +459,8 @@ pub async fn ingest_pdf_bytes(
     ingest_stored_pdf(pool, embed, converter, paper, &path, hash).await
 }
 
-/// Ingest only the abstract of `paper` as a single chunk with no page number.
+/// Ingest the metadata-only representation of `paper`: embed the title plus
+/// abstract (or the title alone when no abstract exists) as one abstract chunk.
 pub async fn ingest_abstract(
     pool: &SqlitePool,
     embed: &EmbeddingClient,
@@ -473,9 +475,20 @@ pub async fn ingest_abstract(
         .as_deref()
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .ok_or_else(|| AppError::BadRequest("paper tidak memiliki abstrak".to_string()))?
+        .unwrap_or_default()
         .to_string();
-    let hash = sha256_hex(abstract_text.as_bytes());
+    let title = paper.title.trim();
+    let text = match (title.is_empty(), abstract_text.is_empty()) {
+        (true, true) => {
+            return Err(AppError::BadRequest(
+                "paper tidak memiliki judul maupun abstrak untuk diindeks".to_string(),
+            ));
+        }
+        (false, true) => title.to_string(),
+        (true, false) => abstract_text,
+        (false, false) => format!("{title}\n\n{abstract_text}"),
+    };
+    let hash = sha256_hex(text.as_bytes());
     if paper.file_hash.as_deref() == Some(hash.as_str())
         && store::paper_ingested(pool, &paper_id, embed.model()).await?
     {
@@ -486,9 +499,9 @@ pub async fn ingest_abstract(
         });
     }
     let chunks = vec![NewChunk {
-        page: None,
+        page: Some(0),
         chunk_index: 0,
-        text: abstract_text,
+        text,
         is_abstract: true,
     }];
     let vectors = vectors_for_chunks(pool, embed, &hash, &chunks).await?;

@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="id">
 <head>
   <meta charset="utf-8">
@@ -534,11 +534,15 @@ details.sources-fold summary:hover { color: var(--text); }
         if (meta) card.appendChild(el("div", meta, "muted"));
         const citations = el("div", null, "row");
         for (const citation of group.citations || []) {
-          const label = citation.page
-            ? "[" + citation.key + ", hal. " + citation.page + "]"
-            : "[" + citation.key + "]";
+          const label = citation.label || (
+            citation.page
+              ? "[" + citation.key + ", hal. " + citation.page + "]"
+              : citation.is_abstract
+                ? "[" + citation.key + ", Abstrak]"
+                : "[" + citation.key + "]"
+          );
           citations.appendChild(
-            el("span", label + (citation.is_abstract ? " (abstrak)" : ""), "citation")
+            el("span", label, "citation")
           );
         }
         card.appendChild(citations);

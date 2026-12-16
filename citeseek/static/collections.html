@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="id">
 <head>
   <meta charset="utf-8">
@@ -895,6 +895,7 @@ th { color: var(--muted); font-weight: 600; }
     function cellText(cell) {
       if (!cell) return "tidak disebutkan";
       const value = cell.nilai || "tidak disebutkan";
+      if (cell.sitasi) return value + " " + cell.sitasi;
       const pages = Array.isArray(cell.halaman) ? cell.halaman : [];
       if (pages.length === 0) return value;
       return value + " (hal. " + pages.join(", ") + ")";
