@@ -99,6 +99,7 @@ fn normalize_paper(item: S2Paper) -> Paper {
         file_hash: None,
         pdf_rel_path: None,
         language: None,
+        similarity: None,
     }
 }
 

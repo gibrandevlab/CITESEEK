@@ -255,6 +255,14 @@ body.has-results .composer-box textarea { min-height: 3.4rem; }
   color: var(--text);
   font-size: 0.82rem;
 }
+.filters select {
+  padding: 5px 7px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 0.82rem;
+}
 .filters input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
 .filters label[title] { cursor: help; }
 .filters .hint {
@@ -510,6 +518,13 @@ section { margin-top: 1.25rem; }
           <div class="filters">
             <label>Dari <input type="number" id="year-from" min="1800" max="2200" placeholder="2018"></label>
             <label>Sampai <input type="number" id="year-to" min="1800" max="2200" placeholder="2026"></label>
+            <label>Bahasa
+              <select id="language-filter" aria-label="Filter bahasa hasil">
+                <option value="">Semua</option>
+                <option value="en">EN</option>
+                <option value="id">ID</option>
+              </select>
+            </label>
             <label title="Menyaring hasil agar hanya menampilkan artikel jurnal ilmiah, mengecualikan preprint atau prosiding"><input type="checkbox" id="journal-only"> Hanya Jurnal <span class="hint" aria-hidden="true">?</span></label>
             <label title="Hanya menampilkan paper yang memiliki tautan unduhan PDF langsung (Open Access)"><input type="checkbox" id="pdf-available"> PDF Tersedia <span class="hint" aria-hidden="true">?</span></label>
           </div>
@@ -722,6 +737,46 @@ section { margin-top: 1.25rem; }
       }
     }
 
+    function addLocalUploadControl(collectionId, paper, statusEl, saveButton) {
+      if (!statusEl || !statusEl.parentElement) return;
+      if (statusEl.parentElement.querySelector("[data-local-upload]")) return;
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "application/pdf";
+      input.hidden = true;
+      const upload = el("button", "Upload Local PDF", "secondary");
+      upload.type = "button";
+      upload.dataset.localUpload = "true";
+      upload.addEventListener("click", () => input.click());
+      input.addEventListener("change", async () => {
+        const file = input.files && input.files[0];
+        if (!file) return;
+        statusEl.className = "muted";
+        statusEl.textContent = "Mengunggah dan mengindeks PDF lokal...";
+        const body = new FormData();
+        body.append("paper", JSON.stringify(paper));
+        body.append("file", file);
+        try {
+          const response = await fetch(
+            "/api/collections/" + encodeURIComponent(collectionId) + "/upload",
+            { method: "POST", body }
+          );
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || "Gagal mengunggah PDF.");
+          statusEl.className = "muted";
+          statusEl.textContent = "PDF lokal tersimpan dan diindeks di koleksi.";
+          upload.remove();
+          if (saveButton) saveButton.disabled = true;
+        } catch (error) {
+          statusEl.className = "error";
+          statusEl.textContent = error instanceof Error ? error.message : String(error);
+        } finally {
+          input.value = "";
+        }
+      });
+      statusEl.parentElement.append(upload, input);
+    }
+
     function renderPapers(papers) {
       clear(papersEl);
       if (!papers || papers.length === 0) {
@@ -733,6 +788,13 @@ section { margin-top: 1.25rem; }
         card.appendChild(el("strong", paper.title || "(tanpa judul)"));
         const pdfUrl = safeHttpUrl(paper.pdf_url);
         if (paper.is_preprint) card.appendChild(el("span", "preprint", "badge"));
+        if (typeof paper.similarity === "number" && Number.isFinite(paper.similarity)) {
+          const percent = Math.round(Math.max(0, Math.min(1, paper.similarity)) * 100);
+          card.appendChild(el("span", "Kemiripan " + percent + "%", "badge"));
+        }
+        if (paper.language) {
+          card.appendChild(el("span", String(paper.language).toUpperCase(), "badge"));
+        }
         card.appendChild(
           el("span", pdfUrl ? "PDF Tersedia" : "Abstrak / Metadata Saja", "badge")
         );
@@ -866,11 +928,16 @@ section { margin-top: 1.25rem; }
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "Gagal menyimpan paper.");
         const saved = data.paper || {};
+        const savedStatusEl = pendingSave.statusEl;
+        const savedButton = pendingSave.button;
         pendingSave.statusEl.className = "muted";
         pendingSave.statusEl.textContent = saved.abstract_only
           ? "Tersimpan sebagai abstrak/metadata di koleksi."
           : "PDF tersimpan dan diindeks di koleksi.";
         closeSaveModal();
+        if (!hasPdf || saved.abstract_only) {
+          addLocalUploadControl(collectionId, saved, savedStatusEl, savedButton);
+        }
       } catch (err) {
         modalStatus.className = "error";
         modalStatus.textContent = err instanceof Error ? err.message : String(err);
@@ -894,6 +961,7 @@ section { margin-top: 1.25rem; }
             year_to: numberOrNull("year-to"),
             journal_only: document.getElementById("journal-only").checked,
             pdf_available: document.getElementById("pdf-available").checked,
+            language: document.getElementById("language-filter").value || null,
           },
         };
         const response = await fetch("/api/search", {

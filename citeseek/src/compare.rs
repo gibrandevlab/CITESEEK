@@ -224,6 +224,10 @@ async fn select_chunks(
         model,
     )
     .await?;
+    let stored: Vec<_> = stored
+        .into_iter()
+        .filter(|item| item.vector.len() == query_vector.len())
+        .collect();
     if stored.is_empty() {
         return Ok(Vec::new());
     }

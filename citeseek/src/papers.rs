@@ -76,6 +76,9 @@ fn merge_paper(target: &mut Paper, source: Paper) {
     if target.id.is_none() {
         target.id = source.id;
     }
+    if target.language.is_none() {
+        target.language = source.language;
+    }
 }
 
 /// Deduplicate by lowercase DOI first, then by normalized title, keeping the
@@ -139,6 +142,18 @@ pub fn passes_filters(paper: &Paper, filters: &Filters) -> bool {
         return false;
     }
     if filters.pdf_available && !paper.pdf_available() {
+        return false;
+    }
+    if let Some(language) = filters
+        .language
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && paper
+            .language
+            .as_deref()
+            .is_none_or(|value| !value.eq_ignore_ascii_case(language))
+    {
         return false;
     }
     true
@@ -221,6 +236,7 @@ mod tests {
             year_to: Some(2024),
             journal_only: true,
             pdf_available: true,
+            language: None,
         };
         let mut papers = vec![old, new, preprint, no_pdf];
         apply_filters(&mut papers, &filters);

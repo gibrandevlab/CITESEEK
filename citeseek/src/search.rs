@@ -1,18 +1,23 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 use serde::{Deserialize, Serialize};
 
+use futures::stream::{self, StreamExt};
+
 use crate::answer::SourceGroup;
 use crate::embeddings::EmbeddingClient;
 use crate::errors::AppError;
 use crate::history;
 use crate::ingestion;
+use crate::llm::QueryExpansion;
 use crate::models::{Filters, JobStatus, Paper, Source};
 use crate::papers;
+use crate::query_lang::{self, QueryLang};
 use crate::store;
 use crate::vector::{InMemoryVectorStore, VectorRecord, VectorStore};
 use crate::AppState;
 
 const MAX_RANKED_PAPERS: usize = 25;
+const MAX_CONCURRENT_SOURCE_CALLS: usize = 4;
 const SEARCH_SOURCES: &[Source] = &[
     Source::OpenAlex,
     Source::Crossref,
@@ -78,6 +83,9 @@ pub struct SearchResponse {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub reused: bool,
+    /// Model used by the re-rank embedding; not part of the wire payload.
+    #[serde(skip)]
+    pub embed_model: Option<String>,
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
@@ -117,6 +125,53 @@ async fn progress(state: &AppState, job_id: &str, message: &str) {
     }
 }
 
+/// Build one task per (source, query variant). English-oriented sources get
+/// the English variant; DOAJ (multilingual) gets both. Missing translations
+/// fall back to the original question and flag `used_fallback`.
+pub(crate) fn build_source_tasks(
+    expansion: &QueryExpansion,
+    detected: QueryLang,
+    question: &str,
+) -> (Vec<(Source, String)>, bool) {
+    let mut tasks: Vec<(Source, String)> = Vec::new();
+    let mut used_fallback = false;
+    for source in SEARCH_SOURCES {
+        let languages: &[QueryLang] = if matches!(source, Source::Doaj) {
+            &[QueryLang::English, QueryLang::Indonesian]
+        } else {
+            &[QueryLang::English]
+        };
+        for language in languages {
+            let variants: &[String] = match language {
+                QueryLang::English => &expansion.english,
+                QueryLang::Indonesian => &expansion.indonesian,
+                QueryLang::Unknown => &[],
+            };
+            let (queries, fallback) = if !variants.is_empty() {
+                (variants.to_vec(), false)
+            } else if detected == *language && !expansion.queries.is_empty() {
+                (expansion.queries.clone(), false)
+            } else {
+                (vec![question.to_string()], true)
+            };
+            if fallback {
+                used_fallback = true;
+            }
+            for query in queries {
+                if !tasks
+                    .iter()
+                    .any(|(existing_source, existing)| {
+                        existing_source == source && existing == &query
+                    })
+                {
+                    tasks.push((*source, query));
+                }
+            }
+        }
+    }
+    (tasks, used_fallback)
+}
+
 fn paper_embedding_text(paper: &Paper) -> String {
     let mut text = paper.title.clone();
     if let Some(abstract_text) = &paper.abstract_text {
@@ -129,43 +184,99 @@ fn paper_embedding_text(paper: &Paper) -> String {
 /// Rank candidate papers by cosine similarity between the question embedding
 /// and each paper's title+abstract embedding. This replaces the old LLM
 /// screening step and keeps ranking lightweight.
+struct RankedCandidates {
+    papers: Vec<Paper>,
+    warnings: Vec<String>,
+    model: Option<String>,
+}
+
 async fn rank_by_embedding(
     embed: &EmbeddingClient,
     query: &str,
     candidates: Vec<Paper>,
-) -> Result<Vec<Paper>, AppError> {
+) -> Result<RankedCandidates, AppError> {
+    let mut warnings = Vec::new();
     if candidates.is_empty() {
-        return Ok(candidates);
+        return Ok(RankedCandidates {
+            papers: candidates,
+            warnings,
+            model: None,
+        });
     }
-    let query_vector = embed.embed_one(query).await?;
+    let mut query_output = embed.embed_with_model(&[query.to_string()]).await?;
+    let model = query_output.model.clone();
+    let query_vector = query_output
+        .vectors
+        .pop()
+        .ok_or_else(|| AppError::InvalidResponse("embedding query kosong".to_string()))?;
     let texts: Vec<String> = candidates.iter().map(paper_embedding_text).collect();
-    let vectors = embed.embed(&texts).await?;
-    if vectors.len() != candidates.len() {
+    let candidate_output = embed.embed_with_model(&texts).await?;
+    if candidate_output.model != model {
+        warnings.push(format!(
+            "documents were embedded with another model, re-embed needed \
+             (query: {model}, dokumen: {})",
+            candidate_output.model
+        ));
+        return Ok(RankedCandidates {
+            papers: candidates,
+            warnings,
+            model: Some(model),
+        });
+    }
+    if candidate_output.vectors.len() != candidates.len() {
         return Err(AppError::InvalidResponse(format!(
             "jumlah vektor ranking {} tidak cocok dengan kandidat {}",
-            vectors.len(),
+            candidate_output.vectors.len(),
             candidates.len()
         )));
     }
-    let records: Vec<VectorRecord> = vectors
-        .into_iter()
+    let query_dim = query_vector.len();
+    let mut matched: Vec<(Paper, Vec<f32>)> = Vec::new();
+    let mut skipped = 0usize;
+    for (paper, vector) in candidates.iter().cloned().zip(candidate_output.vectors) {
+        if vector.len() == query_dim {
+            matched.push((paper, vector));
+        } else {
+            skipped += 1;
+        }
+    }
+    if skipped > 0 {
+        warnings.push(format!(
+            "documents were embedded with another model, re-embed needed \
+             ({skipped} vektor dengan dimensi berbeda dilewati)"
+        ));
+    }
+    if matched.is_empty() {
+        return Ok(RankedCandidates {
+            papers: candidates,
+            warnings,
+            model: Some(model),
+        });
+    }
+    let records: Vec<VectorRecord> = matched
+        .iter()
         .enumerate()
-        .map(|(index, vector)| VectorRecord {
+        .map(|(index, (paper, vector))| VectorRecord {
             chunk_id: index as i64,
-            paper_id: candidates[index]
-                .id
-                .clone()
-                .unwrap_or_else(|| index.to_string()),
-            vector,
+            paper_id: paper.id.clone().unwrap_or_else(|| index.to_string()),
+            vector: vector.clone(),
         })
         .collect();
     let mut store = InMemoryVectorStore::default();
     store.add(records);
-    let hits = store.search(&query_vector, None, candidates.len());
-    Ok(hits
-        .into_iter()
-        .filter_map(|hit| candidates.get(hit.chunk_id as usize).cloned())
-        .collect())
+    let hits = store.search(&query_vector, None, matched.len());
+    let mut ranked = Vec::with_capacity(hits.len());
+    for hit in hits {
+        if let Some((mut paper, _)) = matched.get(hit.chunk_id as usize).cloned() {
+            paper.similarity = Some(hit.score as f32);
+            ranked.push(paper);
+        }
+    }
+    Ok(RankedCandidates {
+        papers: ranked,
+        warnings,
+        model: Some(model),
+    })
 }
 
 async fn run_search_inner(
@@ -181,36 +292,59 @@ async fn run_search_inner(
     }
     let mut warnings: Vec<String> = Vec::new();
 
-    progress(state, job_id, "memperluas pertanyaan menjadi beberapa query").await;
-    let queries = state.llm.expand_queries(&question, 4).await?;
+    progress(state, job_id, "memperluas pertanyaan dan menyiapkan varian EN/ID").await;
+    let detected_language = query_lang::detect_language(&question);
+    let expansion = match state.llm.expand_queries(&question, 4).await {
+        Ok(expansion) => expansion,
+        Err(err) => {
+            warnings.push(format!(
+                "terjemahan/ekspansi query LLM gagal ({err}); memakai query asli"
+            ));
+            QueryExpansion::default()
+        }
+    };
+    let (tasks, used_fallback) =
+        build_source_tasks(&expansion, detected_language, &question);
+    if used_fallback {
+        warnings.push(
+            "terjemahan query EN/ID tidak tersedia; memakai query asli untuk sumber tersebut"
+                .to_string(),
+        );
+    }
 
     let mut papers_found: Vec<Paper> = Vec::new();
-    let mut attempts = 0usize;
     let mut failures = 0usize;
     let total_sources = SEARCH_SOURCES.len();
-    for (query_index, query) in queries.iter().enumerate() {
-        for (source_index, source) in SEARCH_SOURCES.iter().enumerate() {
-            attempts += 1;
-            let message = format!(
-                "mencari paper di {} ({}/{}, query {}/{})",
-                source_label(*source),
-                source_index + 1,
-                total_sources,
-                query_index + 1,
-                queries.len()
-            );
-            progress(state, job_id, &message).await;
-            match search_source(state, *source, query).await {
+    let task_count = tasks.len();
+    progress(
+        state,
+        job_id,
+        &format!(
+            "mencari paper di {} sumber secara paralel ({} permintaan)",
+            total_sources, task_count
+        ),
+    )
+    .await;
+    let results: Vec<(Source, String, Result<Vec<Paper>, AppError>)> = stream::iter(tasks)
+        .map(|(source, query)| async move {
+            let found = search_source(state, source, &query).await;
+            (source, query, found)
+        })
+        .buffer_unordered(MAX_CONCURRENT_SOURCE_CALLS)
+        .collect()
+        .await;
+    let attempts = results.len();
+    for (source, query, result) in results {
+        match result {
                 Ok(mut found) => papers_found.append(&mut found),
                 Err(err) => {
                     failures += 1;
                     warnings.push(format!(
                         "{} gagal untuk query \"{}\": {err}",
-                        source_label(*source),
-                        truncate_chars(query, 60)
+                        source_label(source),
+                        truncate_chars(&query, 60)
                     ));
                 }
-            }
         }
     }
     if failures == attempts && papers_found.is_empty() {
@@ -223,6 +357,15 @@ async fn run_search_inner(
     let mut candidates = papers::dedupe_papers(papers_found);
     for paper in &mut candidates {
         ensure_paper_id(paper);
+        if paper.language.is_none() {
+            let combined = format!(
+                "{} {}",
+                paper.title,
+                paper.abstract_text.as_deref().unwrap_or_default()
+            );
+            paper.language = query_lang::language_code(query_lang::detect_language(&combined))
+                .map(str::to_string);
+        }
     }
     papers::apply_filters(&mut candidates, &request.filters);
     if candidates.is_empty() {
@@ -240,7 +383,12 @@ async fn run_search_inner(
         ),
     )
     .await;
-    let mut ranked = rank_by_embedding(&state.embed, &question, candidates).await?;
+    let RankedCandidates {
+        papers: mut ranked,
+        warnings: rank_warnings,
+        model: embed_model,
+    } = rank_by_embedding(&state.embed, &question, candidates).await?;
+    warnings.extend(rank_warnings);
     ranked.truncate(MAX_RANKED_PAPERS);
 
     Ok(SearchResponse {
@@ -250,6 +398,7 @@ async fn run_search_inner(
         sources: Vec::new(),
         warnings,
         reused: false,
+        embed_model,
     })
 }
 
@@ -276,7 +425,10 @@ pub async fn run_search_job(state: AppState, job_id: String, request: SearchRequ
                         sources: response.sources.clone(),
                         filters_json: Some(filters_json),
                         llm_model: Some(state.config.llm_model.clone()),
-                        embed_model: Some(state.config.embed_model.clone()),
+                        embed_model: response
+                            .embed_model
+                            .clone()
+                            .or_else(|| Some(state.config.embed_model.clone())),
                         paper_ids,
                     },
                 )
@@ -363,6 +515,140 @@ mod tests {
 
     async fn test_pool() -> Option<sqlx::SqlitePool> {
         crate::db::test_pool().await.ok()
+    }
+
+    fn paper(title: &str) -> Paper {
+        Paper {
+            title: title.to_string(),
+            source: Source::OpenAlex,
+            ..Paper::default()
+        }
+    }
+
+    struct RankEmbedResponder;
+
+    impl Respond for RankEmbedResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+            let inputs = body["input"].as_array().cloned().unwrap_or_default();
+            let data: Vec<Value> = inputs
+                .iter()
+                .enumerate()
+                .map(|(index, input)| {
+                    let text = input.as_str().unwrap_or_default();
+                    let embedding = if text.contains("JAUH") {
+                        vec![0.0, 1.0]
+                    } else {
+                        vec![1.0, 0.0]
+                    };
+                    json!({"index": index, "embedding": embedding})
+                })
+                .collect();
+            ResponseTemplate::new(200).set_body_json(json!({"data": data}))
+        }
+    }
+
+    struct DimensionMismatchResponder;
+
+    impl Respond for DimensionMismatchResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+            let inputs = body["input"].as_array().cloned().unwrap_or_default();
+            let data: Vec<Value> = inputs
+                .iter()
+                .enumerate()
+                .map(|(index, input)| {
+                    let text = input.as_str().unwrap_or_default();
+                    let embedding = if text == "query" {
+                        vec![1.0, 0.0]
+                    } else {
+                        vec![1.0, 0.0, 0.0]
+                    };
+                    json!({"index": index, "embedding": embedding})
+                })
+                .collect();
+            ResponseTemplate::new(200).set_body_json(json!({"data": data}))
+        }
+    }
+
+    #[test]
+    fn source_tasks_choose_variant_per_source_and_fall_back() {
+        let expansion = QueryExpansion {
+            queries: vec!["q-orig".to_string()],
+            english: vec!["q-en".to_string()],
+            indonesian: vec!["q-id".to_string()],
+        };
+        let (tasks, fallback) =
+            build_source_tasks(&expansion, QueryLang::Indonesian, "pertanyaan");
+        assert!(!fallback);
+        assert!(tasks
+            .iter()
+            .any(|(source, query)| *source == Source::OpenAlex && query == "q-en"));
+        assert!(tasks
+            .iter()
+            .any(|(source, query)| *source == Source::Doaj && query == "q-en"));
+        assert!(tasks
+            .iter()
+            .any(|(source, query)| *source == Source::Doaj && query == "q-id"));
+        assert!(!tasks
+            .iter()
+            .any(|(source, query)| *source == Source::OpenAlex && query == "q-id"));
+
+        let empty = QueryExpansion::default();
+        let (tasks, fallback) =
+            build_source_tasks(&empty, QueryLang::English, "original question");
+        assert!(fallback);
+        assert_eq!(tasks.len(), SEARCH_SOURCES.len());
+        assert!(tasks.iter().all(|(_, query)| query == "original question"));
+    }
+
+    #[tokio::test]
+    async fn rank_by_embedding_orders_by_cosine_and_exposes_similarity() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/embeddings"))
+            .respond_with(RankEmbedResponder)
+            .mount(&server)
+            .await;
+        let embed = EmbeddingClient::with_api_keys(server.uri(), Vec::new(), "test-model")
+            .expect("client");
+        let ranked = rank_by_embedding(
+            &embed,
+            "query",
+            vec![paper("JAUH"), paper("DEKAT")],
+        )
+        .await
+        .expect("rank");
+        assert_eq!(ranked.papers[0].title, "DEKAT");
+        assert!(ranked.papers[0].similarity.unwrap_or_default() > 0.9);
+        assert_eq!(ranked.model.as_deref(), Some("test-model"));
+        assert!(ranked.warnings.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rank_by_embedding_skips_dimension_mismatch_with_warning() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/embeddings"))
+            .respond_with(DimensionMismatchResponder)
+            .mount(&server)
+            .await;
+        let embed = EmbeddingClient::with_api_keys(server.uri(), Vec::new(), "test-model")
+            .expect("client");
+        let ranked = rank_by_embedding(&embed, "query", vec![paper("A"), paper("B")])
+            .await
+            .expect("rank");
+        assert_eq!(ranked.papers.len(), 2, "kandidat fallback tetap dikembalikan");
+        assert!(
+            ranked
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("another model"))
+        );
+        assert!(ranked
+            .papers
+            .iter()
+            .all(|item| item.similarity.is_none()));
     }
 
     #[tokio::test]

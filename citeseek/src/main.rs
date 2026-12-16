@@ -22,6 +22,7 @@ mod openalex;
 mod papers;
 mod prompts;
 mod pubmed;
+mod query_lang;
 mod search;
 mod semantic_scholar;
 mod source_http;

@@ -73,6 +73,9 @@ pub struct Paper {
     pub pdf_rel_path: Option<String>,
     #[serde(default)]
     pub language: Option<String>,
+    /// Cosine similarity from the search re-rank; response-only.
+    #[serde(default)]
+    pub similarity: Option<f32>,
 }
 
 impl Paper {
@@ -134,6 +137,9 @@ pub struct Filters {
     pub journal_only: bool,
     #[serde(default)]
     pub pdf_available: bool,
+    /// "en", "id", or None for all languages.
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

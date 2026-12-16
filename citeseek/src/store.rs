@@ -42,6 +42,7 @@ pub(crate) fn paper_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Paper, App
         file_hash: row.try_get("file_hash")?,
         pdf_rel_path: row.try_get("pdf_rel_path")?,
         language: row.try_get("language")?,
+        similarity: None,
     })
 }
 
@@ -245,6 +246,28 @@ pub async fn load_chunks_with_vectors(
         }
     }
     Ok(stored)
+}
+
+/// Number of stored vectors for these papers produced by any model other than
+/// `model`. Used to warn that a re-embed is required.
+pub async fn count_vectors_with_other_model(
+    pool: &SqlitePool,
+    paper_ids: &[String],
+    model: &str,
+) -> Result<i64, AppError> {
+    let mut count = 0i64;
+    for paper_id in paper_ids {
+        let found: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM chunks c JOIN embeddings e ON e.chunk_id = c.id \
+             WHERE c.paper_id = ? AND e.model <> ?",
+        )
+        .bind(paper_id)
+        .bind(model)
+        .fetch_one(pool)
+        .await?;
+        count += found;
+    }
+    Ok(count)
 }
 
 pub async fn create_job(pool: &SqlitePool, kind: &str) -> Result<String, AppError> {

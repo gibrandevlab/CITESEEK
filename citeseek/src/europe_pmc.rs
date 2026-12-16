@@ -132,6 +132,7 @@ fn normalize_item(item: EuropePmcItem) -> Paper {
         file_hash: None,
         pdf_rel_path: None,
         language: None,
+        similarity: None,
     }
 }
 

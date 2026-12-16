@@ -177,9 +177,32 @@ async fn run_chat_inner(
             "koleksi ini belum memiliki paper yang valid".to_string(),
         ));
     }
+    let mut warnings = Vec::new();
     let stored_chunks =
         store::load_chunks_with_vectors(&state.db, &paper_ids, &embed_model).await?;
+    let other_model = store::count_vectors_with_other_model(
+        &state.db,
+        &paper_ids,
+        &embed_model,
+    )
+    .await?;
+    let (stored_chunks, skipped_dim): (Vec<_>, Vec<_>) = stored_chunks
+        .into_iter()
+        .partition(|stored| stored.vector.len() == query_vector.len());
+    if other_model > 0 || !skipped_dim.is_empty() {
+        warnings.push(format!(
+            "documents were embedded with another model, re-embed needed \
+             ({} vektor model lain, {} vektor dimensi berbeda)",
+            other_model,
+            skipped_dim.len()
+        ));
+    }
     if stored_chunks.is_empty() {
+        if other_model > 0 || !skipped_dim.is_empty() {
+            return Err(AppError::BadRequest(
+                "documents were embedded with another model, re-embed needed".to_string(),
+            ));
+        }
         return Err(AppError::BadRequest(
             "koleksi ini belum memiliki teks yang bisa dicari".to_string(),
         ));
@@ -227,12 +250,13 @@ async fn run_chat_inner(
         .filter(|length| !length.is_empty())
         .unwrap_or(DEFAULT_ANSWER_LENGTH);
     let result = answer::answer_question(&state.llm, &standalone, answer_length, evidence).await?;
+    warnings.extend(result.warnings);
     Ok(ChatResponse {
         question: message,
         standalone_question: standalone,
         answer: result.answer,
         sources: result.sources,
-        warnings: result.warnings,
+        warnings,
         reused: false,
         embed_model: Some(embed_model),
     })
