@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CiteSeek — Pencarian literatur ilmiah dengan sitasi</title>
+  <meta name="description" content="CiteSeek mencari, membaca, dan menanyai literatur ilmiah dengan jawaban yang dapat ditelusuri hingga nomor halaman sumber.">
+</head>
+<body>
+  <header>
+    <p>CiteSeek</p>
+    <nav aria-label="Navigasi utama">
+      <a href="#tentang">Tentang</a>
+      <a href="#kemampuan">Kemampuan</a>
+      <a href="https://github.com/gibrandevlab/CITESEEK">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <section aria-labelledby="judul">
+      <h1 id="judul">CiteSeek</h1>
+      <p>Literatur ilmiah, tanpa kehilangan jejak.</p>
+      <p>Rilis terbaru: <strong>v1.1.1</strong> · Windows x64</p>
+      <p>
+        <a href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.1.1/citeseek-windows-x86_64.exe">Download 1.1.1.exe for Windows</a>
+        <a href="https://github.com/gibrandevlab/CITESEEK">Lihat source code di GitHub</a>
+      </p>
+      <p>Gratis dan sumber terbuka · Lisensi AGPL-3.0 · Tersedia untuk Windows, Linux, dan macOS</p>
+    </section>
+
+    <section id="tentang" aria-labelledby="judul-tentang">
+      <h2 id="judul-tentang">Ruang kerja riset yang menjawab dengan bukti</h2>
+      <p>
+        CiteSeek adalah aplikasi desktop untuk mencari, membaca, dan menanyai literatur ilmiah
+        dalam satu alur. Ajukan pertanyaan, dan CiteSeek menggabungkan hasil dari OpenAlex,
+        Crossref, Semantic Scholar, arXiv, PubMed, Europe PMC, serta DOAJ; membaca PDF dan
+        abstrak; lalu menyusun jawaban yang setiap klaimnya tertaut ke nomor halaman sumber.
+        Tidak ada jawaban tanpa jejak, tidak ada paper yang hilang di antara tab.
+      </p>
+
+      <h2 id="kemampuan">Kemampuan utama</h2>
+      <ul>
+        <li><strong>Pencarian lintas sumber.</strong> Tujuh basis data terbuka dalam satu kueri, dengan deduplikasi, filter, dan peringkat ulang.</li>
+        <li><strong>Jawaban bersitasi halaman.</strong> LLM menjawab dari potongan teks yang relevan; sitasi divalidasi ke halaman asalnya.</li>
+        <li><strong>Koleksi dan obrolan.</strong> Simpan paper, unggah PDF sendiri, lalu lanjutkan tanya-jawab per koleksi.</li>
+        <li><strong>Perbandingan dan ekspor.</strong> Bandingkan 2–8 paper berdampingan, ekspor sitasi APA, IEEE, atau BibTeX, serta hasil perbandingan ke CSV atau Markdown.</li>
+        <li><strong>Lokal dan terkendali.</strong> Database SQLite, PDF, dan riwayat tersimpan di perangkat Anda. LLM serta embedding dihubungkan lewat endpoint OpenAI-compatible, cloud atau Ollama.</li>
+        <li><strong>Ringan.</strong> Satu binary Rust, tanpa MySQL, Python, atau model AI lokal yang wajib dijalankan.</li>
+      </ul>
+
+      <h2 id="batasan">Batasan yang perlu diketahui</h2>
+      <ul>
+        <li>Paper berbayar umumnya hanya menyediakan abstrak; unggah PDF untuk mengutip isinya per halaman.</li>
+        <li>Tidak ada OCR untuk PDF hasil pindai.</li>
+        <li>Tabel, rumus, dan tata letak kompleks dapat terkonversi kurang sempurna.</li>
+        <li>Hasil arXiv adalah preprint dan dapat berbeda dari versi terbit.</li>
+      </ul>
+
+      <h2 id="mulai">Mulai dalam tiga langkah</h2>
+      <ol>
+        <li>Unduh dan jalankan CiteSeek untuk Windows. Database lokal dibuat otomatis dan browser terbuka.</li>
+        <li>Buka <strong>Pengaturan AI</strong>, lalu tambahkan provider LLM dan embedding beserta API key.</li>
+        <li>Kembali ke pencarian atau koleksi untuk mulai bekerja.</li>
+      </ol>
+    </section>
+  </main>
+
+  <footer>
+    <p>CiteSeek © 2026 Afwan Gibran (gibrandevlab) · Dirilis di bawah GNU Affero General Public License v3.0.</p>
+    <p>
+      <a href="https://github.com/gibrandevlab/CITESEEK">Source code</a>
+      <a href="https://github.com/gibrandevlab/CITESEEK/releases">Semua rilis</a>
+      <a href="https://github.com/gibrandevlab/CITESEEK/blob/master/LICENSE">Lisensi</a>
+    </p>
+  </footer>
+</body>
+</html>
