@@ -351,14 +351,7 @@ pub struct PdfConverter {
 
 impl PdfConverter {
     pub fn new(python_bin: impl Into<String>) -> Self {
-        let manifest_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("scripts")
-            .join("pdf_to_md.py");
-        let script_path = if manifest_script.exists() {
-            manifest_script
-        } else {
-            PathBuf::from("scripts/pdf_to_md.py")
-        };
+        let script_path = crate::paths::resolve_pdf_script();
         Self {
             python_bin: python_bin.into(),
             script_path,

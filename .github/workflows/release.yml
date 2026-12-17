@@ -5,39 +5,236 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            binary: citeseek.exe
-            asset: citeseek-windows-x86_64.exe
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            binary: citeseek
-            asset: citeseek-linux-x86_64
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            binary: citeseek
-            asset: citeseek-macos-aarch64
-    runs-on: ${{ matrix.os }}
+  # ---------------------------------------------------------------------------
+  # Tentukan versi: dari tag (mis. v1.2.0 -> 1.2.0) atau dari tauri.conf.json
+  # saat workflow_dispatch.
+  # ---------------------------------------------------------------------------
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      folder: ${{ steps.ver.outputs.folder }}
     steps:
       - uses: actions/checkout@v4
+
+      - id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+
+            cargo_version() {
+              awk '
+                /^\[package\]/ { in_pkg=1; next }
+                /^\[/ { in_pkg=0 }
+                in_pkg && /^version[[:space:]]*=/ {
+                  line=$0
+                  sub(/^version[[:space:]]*=[[:space:]]*"/, "", line)
+                  sub(/".*$/, "", line)
+                  print line
+                  exit
+                }
+              ' "$1"
+            }
+
+            check_version() {
+              if [ "$2" != "${VERSION}" ]; then
+                echo "::error::Versi tag v${VERSION} tidak cocok dengan $1 (${2:-<kosong>})" >&2
+                exit 1
+              fi
+            }
+
+            check_version "citeseek/Cargo.toml" "$(cargo_version citeseek/Cargo.toml)"
+            check_version "citeseek/src-tauri/Cargo.toml" "$(cargo_version citeseek/src-tauri/Cargo.toml)"
+            check_version "citeseek/src-tauri/tauri.conf.json" "$(jq -r .version citeseek/src-tauri/tauri.conf.json)"
+          else
+            VERSION="$(jq -r .version citeseek/src-tauri/tauri.conf.json)"
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "folder=releases/v${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved version: v${VERSION}"
+
+  # ---------------------------------------------------------------------------
+  # Windows: standalone .exe (embed-static) + installer NSIS
+  # ---------------------------------------------------------------------------
+  windows:
+    needs: resolve
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            citeseek
+            citeseek/src-tauri
+
+      - name: Build standalone exe (embed-static)
+        shell: pwsh
+        working-directory: citeseek
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ needs.resolve.outputs.version }}"
+          cargo build --release --features embed-static
+          if ($LASTEXITCODE -ne 0) { throw "cargo build (standalone) gagal: $LASTEXITCODE" }
+          New-Item -ItemType Directory -Force -Path "..\releases\v$version" | Out-Null
+          Copy-Item "target\release\citeseek.exe" "..\releases\v$version\citeseek-v$version-windows-x64.exe" -Force
+
+      - uses: taiki-e/install-action@cargo-binstall
+
+      - name: Install Tauri CLI
+        shell: pwsh
+        run: cargo binstall --no-confirm --version "^2" tauri-cli
+
+      - name: Build NSIS installer
+        shell: pwsh
+        working-directory: citeseek
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ needs.resolve.outputs.version }}"
+          # Jangan pakai embed-static di sini: installer memakai bundle.resources.
+          cargo tauri build --bundles nsis
+          if ($LASTEXITCODE -ne 0) { throw "cargo tauri build (nsis) gagal: $LASTEXITCODE" }
+          $src = "src-tauri\target\release\bundle\nsis\CiteSeek_${version}_x64-setup.exe"
+          if (-not (Test-Path $src)) {
+            Write-Host "Isi folder bundle/nsis:"
+            Get-ChildItem "src-tauri\target\release\bundle\nsis" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.Name }
+            throw "Installer tidak ditemukan: $src"
+          }
+          Copy-Item $src "..\releases\v$version\CiteSeek_${version}_x64-setup.exe" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: citeseek-v${{ needs.resolve.outputs.version }}-windows
+          path: releases/v${{ needs.resolve.outputs.version }}/*
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # macOS: .dmg (override bundle.targets yang di tauri.conf.json masih ["nsis"])
+  # ---------------------------------------------------------------------------
+  macos:
+    needs: resolve
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: citeseek/src-tauri
+
+      - uses: taiki-e/install-action@cargo-binstall
+
+      - name: Install Tauri CLI
+        run: cargo binstall --no-confirm --version "^2" tauri-cli
+
+      - name: Build DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.resolve.outputs.version }}"
+          cd citeseek
+          # --bundles dmg menimpa bundle.targets; --config platform macOS memastikan
+          # target "nsis" dari tauri.conf.json tidak dipakai di macOS.
+          cargo tauri build --bundles dmg --config '{"bundle":{"targets":["dmg"]}}'
+          src="src-tauri/target/release/bundle/dmg/CiteSeek_${VERSION}_"
+          mkdir -p "../releases/v${VERSION}"
+          copied=0
+          for f in "${src}"*.dmg; do
+            [ -f "$f" ] || continue
+            cp "$f" "../releases/v${VERSION}/"
+            copied=$((copied + 1))
+          done
+          if [ "$copied" -eq 0 ]; then
+            echo "DMG tidak ditemukan. Isi folder bundle/dmg:"
+            ls -la src-tauri/target/release/bundle/dmg || true
+            exit 1
+          fi
+          ls -la "../releases/v${VERSION}/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: citeseek-v${{ needs.resolve.outputs.version }}-macos
+          path: releases/v${{ needs.resolve.outputs.version }}/*
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Linux: standalone binary (dipertahankan dari workflow sebelumnya)
+  # ---------------------------------------------------------------------------
+  linux:
+    needs: resolve
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
         with:
-          target: ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }}
-        working-directory: citeseek
-      - shell: bash
-        run: cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "${{ matrix.asset }}"
-        working-directory: citeseek
-      - uses: softprops/action-gh-release@v2
+          target: x86_64-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
         with:
-          files: citeseek/${{ matrix.asset }}
+          workspaces: citeseek
+
+      - name: Build Linux binary
+        working-directory: citeseek
+        run: cargo build --release --target x86_64-unknown-linux-gnu --features embed-static
+
+      - name: Stage artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.resolve.outputs.version }}"
+          mkdir -p "releases/v${VERSION}"
+          cp "citeseek/target/x86_64-unknown-linux-gnu/release/citeseek" \
+             "releases/v${VERSION}/citeseek-v${VERSION}-linux-x86_64"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: citeseek-v${{ needs.resolve.outputs.version }}-linux
+          path: releases/v${{ needs.resolve.outputs.version }}/*
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Gabungkan semua artefak ke releases/v<versi>/ dan lampirkan ke GitHub Release
+  # untuk tag v<versi>. Tiap tag punya release sendiri; rilis lama tidak ditimpa.
+  # ---------------------------------------------------------------------------
+  release:
+    needs: [resolve, windows, macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: downloads
+
+      - name: Collect into releases/v<versi>
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.resolve.outputs.version }}"
+          DEST="releases/v${VERSION}"
+          mkdir -p "${DEST}"
+          find downloads -type f -exec cp -t "${DEST}/" {} +
+          echo "Isi ${DEST}:"
+          ls -la "${DEST}/"
+
+      - name: Create/update GitHub Release for tag v<versi>
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.resolve.outputs.version }}
+          name: CiteSeek v${{ needs.resolve.outputs.version }}
+          files: releases/v${{ needs.resolve.outputs.version }}/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
