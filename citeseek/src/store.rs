@@ -194,6 +194,13 @@ pub async fn save_paper_chunks(
             vectors.len()
         )));
     }
+    if let Some(first) = vectors.first()
+        && vectors.iter().any(|vector| vector.len() != first.len())
+    {
+        return Err(AppError::InvalidResponse(
+            "vektor dengan dimensi berbeda tidak boleh dicampur dalam satu index".to_string(),
+        ));
+    }
     upsert_paper(pool, paper).await?;
     let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM chunks WHERE paper_id = ?")

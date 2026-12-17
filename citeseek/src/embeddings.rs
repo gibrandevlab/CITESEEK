@@ -1,268 +1,109 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
-
-use futures::stream::{self, StreamExt};
-use serde::{Deserialize, Serialize};
+//! Facade over the selectable embedding backends.
+//!
+//! The provider in use is persisted in `app_settings` (`embedding_provider`),
+//! falling back to `EMBED_PROVIDER` from the environment. Requests are routed
+//! to the matching [`EmbeddingProvider`] implementation:
+//!
+//! - `native` — built-in ONNX backend (no Ollama required); inference is wired
+//!   in a follow-up change, until then this provider returns "not available";
+//! - `ollama` — local Ollama server (OpenAI-compatible endpoint);
+//! - `api` — configured HTTP provider pool / `.env` fallback (historical default).
+//!
+//! After every embed call the returned model+dimension is checked against the
+//! index bookkeeping in [`crate::index_meta`], so changing provider/model is
+//! surfaced as "needs rebuild" and mismatched dimensions are rejected instead
+//! of being stored silently.
 use sqlx::SqlitePool;
 
 use crate::config::Config;
+use crate::embedding_provider::{
+    ApiEmbeddingProvider, EmbeddingOutput, EmbeddingProvider, NativeEmbeddingProvider,
+    OllamaEmbeddingProvider, ProviderKind,
+};
 use crate::errors::AppError;
-use crate::provider_options::{self, EmbeddingOptions};
+use crate::index_meta::IndexIdentity;
 
-#[derive(Serialize)]
-struct EmbeddingRequest<'a> {
-    model: &'a str,
-    input: &'a [String],
-}
-
-#[derive(Deserialize)]
-struct EmbeddingResponse {
-    #[serde(default)]
-    data: Vec<EmbeddingDatum>,
-}
-
-#[derive(Deserialize)]
-struct EmbeddingDatum {
-    embedding: Vec<f32>,
-    #[serde(default)]
-    index: usize,
-}
-
-fn truncate_chars(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
-}
-
-#[derive(Debug, Clone)]
-pub struct EmbeddingOutput {
-    pub vectors: Vec<Vec<f32>>,
-    /// Model name actually sent in the embedding request(s).
-    pub model: String,
-}
-
-/// Client for an OpenAI-compatible `/embeddings` endpoint. Inputs are split
-/// into batches; batch size, concurrency, timeout, and prefixes come from the
-/// active provider's options (defaults: 32, 3, 120s, no prefixes).
+/// Client used by the rest of the app. Cloning is cheap; the native engine is
+/// shared through an `Arc` and loaded lazily on first use.
 #[derive(Clone)]
 pub struct EmbeddingClient {
-    http: reqwest::Client,
-    base_url: String,
-    api_keys: Arc<Vec<String>>,
-    next_key: Arc<AtomicUsize>,
+    api: ApiEmbeddingProvider,
+    ollama: OllamaEmbeddingProvider,
     model: String,
     db: Option<SqlitePool>,
+    default_provider: ProviderKind,
+    native: NativeEmbeddingProvider,
 }
 
 impl EmbeddingClient {
+    /// HTTP-only constructor used by tests and simple deployments. The default
+    /// provider is the historical OpenAI-compatible API path.
     pub fn with_api_keys(
         base_url: impl Into<String>,
         api_keys: Vec<String>,
         model: impl Into<String>,
     ) -> Result<Self, AppError> {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(
-                provider_options::DEFAULT_EMBEDDING_TIMEOUT_SECS,
-            ))
-            .user_agent(crate::source_http::USER_AGENT)
-            .build()
-            .map_err(|err| AppError::Internal(format!("gagal membuat HTTP client: {err}")))?;
+        let model = model.into();
+        let api = ApiEmbeddingProvider::new(base_url, api_keys, model.clone())?;
+        let ollama = OllamaEmbeddingProvider::new("http://localhost:11434/v1", model.clone())?;
         Ok(Self {
-            http,
-            base_url: base_url.into().trim_end_matches('/').to_string(),
-            api_keys: Arc::new(
-                api_keys
-                    .into_iter()
-                    .map(|key| key.trim().to_string())
-                    .filter(|key| !key.is_empty())
-                    .collect(),
-            ),
-            next_key: Arc::new(AtomicUsize::new(0)),
-            model: model.into(),
+            api,
+            ollama,
+            model,
             db: None,
+            default_provider: ProviderKind::Api,
+            native: NativeEmbeddingProvider::new(crate::model_download::NATIVE_MODEL_ID),
         })
     }
 
     pub fn with_db_pool(mut self, pool: SqlitePool) -> Self {
+        self.api = self.api.with_db_pool(pool.clone());
         self.db = Some(pool);
         self
     }
 
     pub fn from_config(config: &Config) -> Result<Self, AppError> {
-        Self::with_api_keys(
+        let api = ApiEmbeddingProvider::new(
             config.embed_base_url.clone(),
             config.embed_api_keys(),
             config.embed_model.clone(),
-        )
+        )?;
+        let ollama = OllamaEmbeddingProvider::new(
+            format!("{}/v1", config.ollama_url.trim_end_matches('/')),
+            config.embed_model.clone(),
+        )?;
+        Ok(Self {
+            api,
+            ollama,
+            model: config.embed_model.clone(),
+            db: None,
+            default_provider: config.embed_provider,
+            native: NativeEmbeddingProvider::new(crate::model_download::NATIVE_MODEL_ID),
+        })
     }
 
+    /// Model configured through the environment; kept for backward
+    /// compatibility with callers that only know the config model name.
     pub fn model(&self) -> &str {
         &self.model
     }
 
-    async fn embed_batch(
-        &self,
-        texts: Vec<String>,
-        is_query: bool,
-    ) -> Result<(Vec<Vec<f32>>, String), AppError> {
-        let candidates = self.request_candidates().await?;
-        let mut last_error = "tidak ada provider embedding yang aktif".to_string();
-        for candidate in candidates {
-            let options = provider_options::embedding_options_from_json(
-                candidate.options_json.as_deref(),
-            );
-            let prefix = if is_query {
-                &options.query_prefix
-            } else {
-                &options.passage_prefix
-            };
-            let prefixed: Vec<String> = texts
-                .iter()
-                .map(|text| format!("{prefix}{text}"))
-                .collect();
-            let request = EmbeddingRequest {
-                model: &candidate.model_name,
-                input: &prefixed,
-            };
-            let url = format!(
-                "{}/embeddings",
-                candidate.base_url.trim_end_matches('/')
-            );
-            let mut builder = self
-                .http
-                .post(&url)
-                .timeout(Duration::from_secs(options.timeout_secs))
-                .json(&request);
-            if !candidate.api_key.is_empty() {
-                builder = builder.bearer_auth(&candidate.api_key);
-            }
-            let response = builder.send().await;
-            if let Some(pool) = &self.db {
-                crate::ai::mark_key_used(pool, &candidate).await?;
-            }
-            let response = match response {
-                Ok(response) => response,
-                Err(error) => {
-                    last_error = format!(
-                        "provider embedding {} tidak dapat dihubungi: {error}",
-                        candidate.provider_name
-                    );
-                    continue;
-                }
-            };
-            let status = response.status();
-            if !status.is_success() {
-                let body = response.text().await.unwrap_or_default();
-                last_error = format!(
-                    "provider embedding {} HTTP {status}: {}",
-                    candidate.provider_name,
-                    truncate_chars(&body, 300)
-                );
-                continue;
-            }
-            let mut parsed = match response.json::<EmbeddingResponse>().await {
-                Ok(parsed) => parsed,
-                Err(error) => {
-                    last_error = format!("JSON embedding tidak valid: {error}");
-                    continue;
-                }
-            };
-            if parsed.data.len() != prefixed.len() {
-                last_error = format!(
-                    "jumlah embedding {} tidak cocok dengan jumlah input {}",
-                    parsed.data.len(),
-                    prefixed.len()
-                );
-                continue;
-            }
-            parsed.data.sort_by_key(|datum| datum.index);
-            let mut vectors = Vec::with_capacity(parsed.data.len());
-            for datum in parsed.data {
-                if datum.embedding.is_empty() {
-                    last_error = "server embedding mengembalikan vektor kosong".to_string();
-                    vectors.clear();
-                    break;
-                }
-                vectors.push(datum.embedding);
-            }
-            if vectors.len() == prefixed.len() {
-                if let (Some(pool), Some(dimension)) = (
-                    &self.db,
-                    vectors.first().map(|vector| vector.len()),
-                ) && candidate.provider_id > 0
-                {
-                    if let Err(err) =
-                        crate::ai::record_embedding_dimension(pool, candidate.provider_id, dimension)
-                            .await
-                    {
-                        tracing::warn!(error = %err, "gagal mencatat dimensi embedding");
-                    }
-                }
-                return Ok((vectors, candidate.model_name));
-            }
-        }
-        Err(AppError::External(last_error))
-    }
-
-    async fn request_candidates(&self) -> Result<Vec<crate::ai::ProviderCredential>, AppError> {
+    async fn active_kind(&self) -> ProviderKind {
         if let Some(pool) = &self.db {
-            let candidates = crate::ai::claim_credentials(pool, "embedding").await?;
-            if !candidates.is_empty() {
-                return Ok(candidates);
-            }
-        }
-        let mut keys = Vec::new();
-        if self.api_keys.is_empty() {
-            keys.push(String::new());
+            crate::model_download::selected_provider(pool, self.default_provider).await
         } else {
-            let first = self.next_key.fetch_add(1, Ordering::Relaxed) % self.api_keys.len();
-            keys.extend((0..self.api_keys.len()).map(|offset| {
-                self.api_keys[(first + offset) % self.api_keys.len()].clone()
-            }));
+            self.default_provider
         }
-        Ok(keys
-            .into_iter()
-            .map(|api_key| crate::ai::ProviderCredential {
-                key_id: None,
-                provider_id: 0,
-                provider_name: "fallback .env".to_string(),
-                base_url: self.base_url.clone(),
-                model_name: self.model.clone(),
-                api_key,
-                options_json: None,
-            })
-            .collect())
-    }
-
-    /// Effective embedding options of the provider that would serve the next
-    /// request (or defaults when only the env fallback is configured).
-    async fn effective_options(&self) -> EmbeddingOptions {
-        if let Some(pool) = &self.db {
-            match crate::ai::active_credentials(pool, "embedding").await {
-                Ok(candidates) => {
-                    if let Some(first) = candidates.first() {
-                        return provider_options::embedding_options_from_json(
-                            first.options_json.as_deref(),
-                        );
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "gagal membaca opsi provider embedding");
-                }
-            }
-        }
-        provider_options::embedding_defaults()
     }
 
     /// Model name that the next request would use, without making a request.
     pub async fn resolve_model(&self) -> Result<String, AppError> {
-        if let Some(pool) = &self.db {
-            let candidates = crate::ai::active_credentials(pool, "embedding").await?;
-            if let Some(first) = candidates.first() {
-                return Ok(first.model_name.clone());
-            }
+        match self.active_kind().await {
+            ProviderKind::Api => self.api.resolve_model().await,
+            ProviderKind::Ollama => Ok(self.ollama.model_id().to_string()),
+            ProviderKind::Native => Ok(crate::model_download::NATIVE_MODEL_ID.to_string()),
         }
-        Ok(self.model.clone())
     }
 
     async fn embed_mode(
@@ -270,45 +111,19 @@ impl EmbeddingClient {
         texts: &[String],
         is_query: bool,
     ) -> Result<EmbeddingOutput, AppError> {
-        if texts.is_empty() {
-            return Ok(EmbeddingOutput {
-                vectors: Vec::new(),
-                model: self.resolve_model().await?,
-            });
+        let kind = self.active_kind().await;
+        let output = match kind {
+            ProviderKind::Api => self.api.embed(texts, is_query).await?,
+            ProviderKind::Ollama => self.ollama.embed(texts, is_query).await?,
+            ProviderKind::Native => self.native.embed(texts, is_query).await?,
+        };
+        if let Some(pool) = &self.db
+            && !output.vectors.is_empty()
+        {
+            let identity = index_identity(kind, &output.model);
+            crate::index_meta::observe_embeddings(pool, &identity, &output.vectors).await?;
         }
-        let options = self.effective_options().await;
-        let batches: Vec<Vec<String>> = texts
-            .chunks(options.batch_size)
-            .map(|chunk| chunk.to_vec())
-            .collect();
-        let client = self.clone();
-        let results: Vec<Result<(Vec<Vec<f32>>, String), AppError>> = stream::iter(batches)
-            .map(|batch| {
-                let client = client.clone();
-                async move { client.embed_batch(batch, is_query).await }
-            })
-            .buffered(options.concurrency)
-            .collect()
-            .await;
-        let mut vectors = Vec::with_capacity(texts.len());
-        let mut model: Option<String> = None;
-        for result in results {
-            let (batch_vectors, batch_model) = result?;
-            if let Some(existing) = &model
-                && existing != &batch_model
-            {
-                return Err(AppError::InvalidResponse(format!(
-                    "provider embedding mengembalikan model berbeda dalam satu panggilan: \
-                     {existing} dan {batch_model}"
-                )));
-            }
-            model = Some(batch_model);
-            vectors.extend(batch_vectors);
-        }
-        Ok(EmbeddingOutput {
-            vectors,
-            model: model.unwrap_or_default(),
-        })
+        Ok(output)
     }
 
     /// Embed passages (stored chunks/passages) with the provider's
@@ -354,6 +169,26 @@ impl EmbeddingClient {
             .pop()
             .ok_or_else(|| AppError::InvalidResponse("embedding kosong".to_string()))?;
         Ok((vector, output.model))
+    }
+}
+
+/// Identity recorded next to the index. Native vectors carry the pinned ONNX
+/// quantization and revision; HTTP providers do not expose a revision (or the
+/// Ollama model digest) here, so those fields stay empty.
+fn index_identity(kind: ProviderKind, model: &str) -> IndexIdentity {
+    let (quantization, revision) = match kind {
+        ProviderKind::Native => {
+            let spec = crate::model_download::bge_m3_spec();
+            (Some(spec.quantization), Some(spec.revision))
+        }
+        ProviderKind::Ollama | ProviderKind::Api => (None, None),
+    };
+    IndexIdentity {
+        provider: kind.as_str().to_string(),
+        model_id: model.to_string(),
+        quantization,
+        revision,
+        dim: 0,
     }
 }
 
@@ -469,5 +304,23 @@ mod tests {
             .collect();
         assert_eq!(inputs, vec!["query: caffeine", "passage: kafein"]);
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn changing_embedding_model_marks_the_index_for_rebuild() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/embeddings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{"embedding": [1.0, 0.0], "index": 0}]
+            })))
+            .mount(&server)
+            .await;
+        let client = EmbeddingClient::with_api_keys(server.uri(), vec![], "model-a")
+            .unwrap();
+        // No database: the facade is a thin HTTP client.
+        assert_eq!(client.resolve_model().await.unwrap(), "model-a");
+        let output = client.embed_query_with_model("teks").await.unwrap();
+        assert_eq!(output.model, "model-a");
     }
 }

@@ -78,20 +78,33 @@ opsional, dan endpoint LLM/embedding kompatibel OpenAI.
   installer NSIS menyertakan bootstrapper bila belum ada).
 - **Pengembangan:** Rust stable + Cargo, serta `tauri-cli` v2 untuk build
   installer desktop.
-- **AI Provider:** endpoint HTTP OpenAI-compatible untuk LLM dan embedding
-  (bisa memakai provider cloud atau server lokal seperti Ollama).
+- **AI Provider:** endpoint HTTP OpenAI-compatible untuk LLM dan embedding;
+  embedding juga bisa dijalankan lokal di dalam proses (tanpa Ollama).
 
 ## Model AI: lokal atau cloud
 
-CiteSeek **tidak menjalankan model AI di dalam proses**. LLM dan embedding
-hanya dipanggil lewat endpoint HTTP yang kompatibel OpenAI. Karena itu AI
-lokal (Ollama) **tidak wajib** kecuali Anda memang ingin menjalankan model
-sendiri.
+LLM selalu dipanggil lewat endpoint HTTP yang kompatibel OpenAI. Embedding
+bisa dipilih lewat `EMBED_PROVIDER`:
+
+| Nilai | Arti |
+| --- | --- |
+| `native` | bge-m3 ONNX dijalankan lokal di dalam proses, tanpa Ollama. Backend inferensi ONNX disambungkan pada perubahan terpisah; sampai saat itu provider ini mengembalikan "belum tersedia". |
+| `ollama` | Ollama lokal di `OLLAMA_BASE_URL` (default `http://localhost:11434`), model dari `EMBED_MODEL`. |
+| `api` (default lama) | Pool `ai_providers` role embedding lalu fallback `.env` (`EMBED_BASE_URL`/`EMBED_API_KEY`/`EMBED_MODEL`). |
+
+Model native **tidak ikut installer**. Unduh lewat menu pengaturan/endpoint
+`POST /api/embedding/model/download` (sekitar 587 MB: ONNX `model_quantized.onnx`
+dan `tokenizer.json` dari `Xenova/bge-m3` pada revision yang dipin, masuk ke
+`dirs::data_dir()/CiteSeek/models/bge-m3/`), lalu aktifkan dengan
+`POST /api/embedding/model/activate`. Unduhan bisa dijeda/dibatalkan dan
+dilanjutkan (HTTP Range); ukuran dan SHA-256 setiap file dicocokkan sebelum
+file diberi nama final.
 
 - **Cloud:** isi `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL` dan
   `EMBED_BASE_URL`/`EMBED_API_KEY`/`EMBED_MODEL` ke penyedia yang menyediakan
   endpoint `/chat/completions` dan `/embeddings` (mis. OpenRouter atau OpenAI).
-  Tidak ada bagian aplikasi yang membutuhkan Ollama.
+  Pilih `EMBED_PROVIDER=api`. Tidak ada bagian aplikasi yang membutuhkan
+  Ollama.
 - **Lokal (opsional):** default embedding mengarah ke
   `http://localhost:11434/v1` dengan model `bge-m3`. Jalankan dengan:
 
@@ -101,13 +114,17 @@ sendiri.
   ```
 
   Biarkan `EMBED_BASE_URL=http://localhost:11434/v1` (default) dan atur
-  `LLM_*` ke server OpenAI-compatible pilihan Anda.
+  `LLM_*` ke server OpenAI-compatible pilihan Anda, atau pilih
+  `EMBED_PROVIDER=ollama`.
 
 > **Catatan model embedding.** CiteSeek tidak memilihkan model: Anda yang
 > menentukan provider, key, dan model. Pencarian lintas bahasa (Indonesia ↔
 > Inggris) hanya bekerja baik bila model embedding mendukung banyak bahasa
 > (mis. `bge-m3`). Setelah mengganti model embedding, dokumen yang sudah
 > tersimpan perlu di-embed ulang; vektor dari model berbeda tidak dibandingkan.
+> CiteSeek mencatat identitas index (provider, model, kuantisasi, revision,
+> dimensi) dan menandai index "perlu rebuild" bila salah satunya berubah.
+> Vektor dari identitas berbeda tidak dicampur diam-diam.
 > Pada model lokal yang lambat (CPU), turunkan **ukuran batch** dan
 > **konkurensi** lewat Pengaturan lanjutan bila terjadi timeout.
 

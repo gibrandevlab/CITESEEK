@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 use std::env;
 
+use crate::embedding_provider::ProviderKind;
+
 /// Runtime configuration loaded from environment variables.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -10,6 +12,10 @@ pub struct Config {
     pub embed_base_url: String,
     pub embed_api_key: String,
     pub embed_model: String,
+    /// Embedding backend selection: `native`, `ollama`, or `api`.
+    pub embed_provider: ProviderKind,
+    /// Base URL of a local Ollama server (used by the `ollama` provider).
+    pub ollama_url: String,
     pub contact_email: String,
     pub openalex_api_key: String,
     pub openalex_base_url: String,
@@ -53,6 +59,22 @@ impl Config {
             embed_base_url: get("EMBED_BASE_URL", "http://localhost:11434/v1"),
             embed_api_key: get("EMBED_API_KEY", ""),
             embed_model: get("EMBED_MODEL", "bge-m3"),
+            embed_provider: match lookup("EMBED_PROVIDER")
+                .map(|value| value.trim().to_ascii_lowercase())
+                .as_deref()
+            {
+                Some(raw) if !raw.is_empty() => ProviderKind::parse(raw).unwrap_or_else(|| {
+                    tracing::warn!(
+                        value = raw,
+                        "EMBED_PROVIDER tidak dikenal; memakai provider api"
+                    );
+                    ProviderKind::Api
+                }),
+                _ => ProviderKind::Api,
+            },
+            ollama_url: get("OLLAMA_BASE_URL", "http://localhost:11434")
+                .trim_end_matches('/')
+                .to_string(),
             contact_email: get("CONTACT_EMAIL", ""),
             openalex_api_key: get("OPENALEX_API_KEY", ""),
             openalex_base_url: get("OPENALEX_BASE_URL", "https://api.openalex.org"),
@@ -172,6 +194,42 @@ mod tests {
         });
         assert_eq!(config.bind_addr, "127.0.0.1:8787");
         assert_eq!(config.embed_model, "other");
+    }
+
+    #[test]
+    fn embedding_provider_selection_comes_from_env() {
+        use crate::embedding_provider::ProviderKind;
+
+        assert_eq!(
+            Config::from_lookup(|_| None).embed_provider,
+            ProviderKind::Api
+        );
+        assert_eq!(
+            Config::from_lookup(|key| match key {
+                "EMBED_PROVIDER" => Some(" Native ".to_string()),
+                _ => None,
+            })
+            .embed_provider,
+            ProviderKind::Native
+        );
+        assert_eq!(
+            Config::from_lookup(|key| match key {
+                "EMBED_PROVIDER" => Some("ollama".to_string()),
+                "OLLAMA_BASE_URL" => Some("http://127.0.0.1:11434/".to_string()),
+                _ => None,
+            })
+            .ollama_url,
+            "http://127.0.0.1:11434"
+        );
+        // Unknown values fall back to the historical HTTP API provider.
+        assert_eq!(
+            Config::from_lookup(|key| match key {
+                "EMBED_PROVIDER" => Some("bogus".to_string()),
+                _ => None,
+            })
+            .embed_provider,
+            ProviderKind::Api
+        );
     }
 
     #[test]

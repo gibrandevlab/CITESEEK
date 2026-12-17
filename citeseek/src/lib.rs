@@ -12,14 +12,17 @@ pub mod config;
 mod crossref;
 mod db;
 mod doaj;
+mod embedding_provider;
 mod embeddings;
 mod errors;
 mod europe_pmc;
 mod export;
 mod history;
+mod index_meta;
 mod ingestion;
 mod llm;
 mod models;
+mod model_download;
 mod openalex;
 mod papers;
 pub mod paths;
@@ -80,6 +83,7 @@ pub struct AppState {
     pub doaj: DoajClient,
     pub llm: LlmClient,
     pub embed: EmbeddingClient,
+    pub models: model_download::ModelManager,
     pub converter: PdfConverter,
     pub http: reqwest::Client,
 }
@@ -114,6 +118,7 @@ impl AppState {
         let doaj = DoajClient::new(&config.doaj_base_url, &config.contact_email)?;
         let llm = LlmClient::from_config(&config)?.with_db_pool(db.clone());
         let embed = EmbeddingClient::from_config(&config)?.with_db_pool(db.clone());
+        let models = model_download::ModelManager::default();
         let converter = PdfConverter::new(config.python_bin.clone());
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
@@ -132,6 +137,7 @@ impl AppState {
             doaj,
             llm,
             embed,
+            models,
             converter,
             http,
         })
@@ -227,6 +233,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/static/{*path}", get(static_files::serve_static))
         .merge(ai::routes())
+        .merge(model_download::routes())
         .layer(DefaultBodyLimit::max(60 * 1024 * 1024))
         .with_state(state)
 }
