@@ -110,6 +110,15 @@ fn main() {
         return;
     }
 
+    // Only embed the Windows icon/version resource for the standalone binary
+    // (`cargo build --release --features embed-static`). When this crate is
+    // linked into src-tauri, tauri-winres already contributes a resource.lib;
+    // a second one from winres makes CVTRES fail with CVT1100 (duplicate
+    // VERSION resource) and LNK1123.
+    if std::env::var_os("CARGO_FEATURE_EMBED_STATIC").is_none() {
+        return;
+    }
+
     let logo_path = find_logo();
     println!("cargo:rerun-if-changed={}", logo_path.display());
     let icon = build_ico(&logo_path);
