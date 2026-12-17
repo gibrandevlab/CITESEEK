@@ -40,13 +40,17 @@ pub(crate) fn paper_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Paper, App
         is_preprint: row.try_get::<bool, _>("is_preprint")?,
         abstract_only: row.try_get::<bool, _>("abstract_only")?,
         file_hash: row.try_get("file_hash")?,
+        pdf_rel_path: row.try_get("pdf_rel_path")?,
+        language: row.try_get("language")?,
+        similarity: None,
     })
 }
 
 pub async fn get_paper(pool: &SqlitePool, paper_id: &str) -> Result<Option<Paper>, AppError> {
     let row = sqlx::query(
         "SELECT id, title, authors, journal, year, doi, abstract, pdf_url, url, source, \
-         cited_by_count, is_preprint, abstract_only, file_hash FROM papers WHERE id = ?",
+         cited_by_count, is_preprint, abstract_only, file_hash, pdf_rel_path, language \
+         FROM papers WHERE id = ?",
     )
     .bind(paper_id)
     .fetch_optional(pool)
@@ -55,6 +59,21 @@ pub async fn get_paper(pool: &SqlitePool, paper_id: &str) -> Result<Option<Paper
         Some(row) => Ok(Some(paper_from_row(&row)?)),
         None => Ok(None),
     }
+}
+
+pub async fn collection_contains_paper(
+    pool: &SqlitePool,
+    collection_id: &str,
+    paper_id: &str,
+) -> Result<bool, AppError> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM collection_papers WHERE collection_id = ? AND paper_id = ? LIMIT 1",
+    )
+    .bind(collection_id)
+    .bind(paper_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.is_some())
 }
 
 /// Find the local id of a paper already stored with this normalized DOI.
@@ -79,14 +98,16 @@ pub async fn upsert_paper(pool: &SqlitePool, paper: &Paper) -> Result<(), AppErr
     let cited = paper.cited_by_count.map(i64::from);
     sqlx::query(
         "INSERT INTO papers (id, title, authors, journal, year, doi, abstract, pdf_url, url, \
-         source, cited_by_count, is_preprint, abstract_only, file_hash) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         source, cited_by_count, is_preprint, abstract_only, file_hash, pdf_rel_path, language) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET title = excluded.title, authors = excluded.authors, \
          journal = excluded.journal, year = excluded.year, doi = excluded.doi, \
          abstract = excluded.abstract, pdf_url = excluded.pdf_url, url = excluded.url, \
          source = excluded.source, cited_by_count = excluded.cited_by_count, \
          is_preprint = excluded.is_preprint, abstract_only = excluded.abstract_only, \
-         file_hash = excluded.file_hash",
+         file_hash = excluded.file_hash, \
+         pdf_rel_path = COALESCE(excluded.pdf_rel_path, papers.pdf_rel_path), \
+         language = COALESCE(excluded.language, papers.language)",
     )
     .bind(id)
     .bind(&paper.title)
@@ -102,6 +123,8 @@ pub async fn upsert_paper(pool: &SqlitePool, paper: &Paper) -> Result<(), AppErr
     .bind(paper.is_preprint)
     .bind(paper.abstract_only)
     .bind(&paper.file_hash)
+    .bind(&paper.pdf_rel_path)
+    .bind(&paper.language)
     .execute(pool)
     .await?;
     Ok(())
@@ -238,6 +261,63 @@ pub async fn load_chunks_with_vectors(
         }
     }
     Ok(stored)
+}
+
+/// Load only full-text chunks (`is_abstract = 0`) that belong to papers in the
+/// active collection, with vectors produced by `model`.
+pub async fn load_fulltext_chunks_for_collection(
+    pool: &SqlitePool,
+    collection_id: &str,
+    model: &str,
+) -> Result<Vec<StoredChunk>, AppError> {
+    let rows = sqlx::query(
+        "SELECT c.id, c.paper_id, c.page, c.chunk_index, c.text, c.is_abstract, e.vector \
+         FROM chunks c \
+         JOIN embeddings e ON e.chunk_id = c.id \
+         JOIN collection_papers cp ON cp.paper_id = c.paper_id \
+         WHERE cp.collection_id = ? AND e.model = ? AND c.is_abstract = 0 \
+         ORDER BY c.paper_id, c.chunk_index, c.id",
+    )
+    .bind(collection_id)
+    .bind(model)
+    .fetch_all(pool)
+    .await?;
+    let mut stored = Vec::with_capacity(rows.len());
+    for row in rows {
+        let raw: Vec<u8> = row.try_get("vector")?;
+        stored.push(StoredChunk {
+            chunk: Chunk {
+                id: row.try_get("id")?,
+                paper_id: row.try_get("paper_id")?,
+                page: row.try_get("page")?,
+                chunk_index: row.try_get("chunk_index")?,
+                text: row.try_get("text")?,
+                is_abstract: row.try_get::<bool, _>("is_abstract")?,
+            },
+            vector: decode_vector(&raw),
+        });
+    }
+    Ok(stored)
+}
+
+/// Number of full-text vectors in a collection produced by any model other
+/// than `model`.
+pub async fn count_fulltext_vectors_with_other_model(
+    pool: &SqlitePool,
+    collection_id: &str,
+    model: &str,
+) -> Result<i64, AppError> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chunks c \
+         JOIN embeddings e ON e.chunk_id = c.id \
+         JOIN collection_papers cp ON cp.paper_id = c.paper_id \
+         WHERE cp.collection_id = ? AND e.model <> ? AND c.is_abstract = 0",
+    )
+    .bind(collection_id)
+    .bind(model)
+    .fetch_one(pool)
+    .await?;
+    Ok(count)
 }
 
 pub async fn create_job(pool: &SqlitePool, kind: &str) -> Result<String, AppError> {

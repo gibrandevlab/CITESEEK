@@ -255,6 +255,14 @@ body.has-results .composer-box textarea { min-height: 3.4rem; }
   color: var(--text);
   font-size: 0.82rem;
 }
+.filters select {
+  padding: 5px 7px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 0.82rem;
+}
 .filters input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
 .filters label[title] { cursor: help; }
 .filters .hint {
@@ -468,6 +476,7 @@ section { margin-top: 1.25rem; }
 .modal .new-collection.visible { display: flex; }
 .modal .modal-actions { justify-content: flex-end; margin-top: 1rem; }
   </style>
+  <link rel="stylesheet" href="/static/assets/citeseek-shell.css">
 </head>
 <body>
   <nav class="rail" aria-label="Navigasi utama">
@@ -510,13 +519,20 @@ section { margin-top: 1.25rem; }
           <div class="filters">
             <label>Dari <input type="number" id="year-from" min="1800" max="2200" placeholder="2018"></label>
             <label>Sampai <input type="number" id="year-to" min="1800" max="2200" placeholder="2026"></label>
+            <label>Bahasa
+              <select id="language-filter" aria-label="Filter bahasa hasil">
+                <option value="">Semua</option>
+                <option value="en">EN</option>
+                <option value="id">ID</option>
+              </select>
+            </label>
             <label title="Menyaring hasil agar hanya menampilkan artikel jurnal ilmiah, mengecualikan preprint atau prosiding"><input type="checkbox" id="journal-only"> Hanya Jurnal <span class="hint" aria-hidden="true">?</span></label>
             <label title="Hanya menampilkan paper yang memiliki tautan unduhan PDF langsung (Open Access)"><input type="checkbox" id="pdf-available"> PDF Tersedia <span class="hint" aria-hidden="true">?</span></label>
           </div>
           <button type="submit" id="submit-button" class="primary">Cari Paper</button>
         </div>
       </div>
-      <div class="status-line"><span id="progress" class="muted"></span></div>
+      <div class="status-line"><span id="progress" class="muted"></span><button type="button" id="cancel-search" hidden>Batal</button></div>
     </form>
     <div class="prompt-chips" id="prompt-chips">
       <button type="button" class="chip">Apakah kafein terbukti meningkatkan memori kerja jangka pendek?</button>
@@ -549,6 +565,7 @@ section { margin-top: 1.25rem; }
       </div>
     </div>
   </div>
+  <script src="/static/assets/citeseek-shell.js"></script>
   <script>
     /* Theme manager */
     (() => {
@@ -589,6 +606,7 @@ section { margin-top: 1.25rem; }
     const form = document.getElementById("search-form");
     const questionEl = document.getElementById("question");
     const submitButton = document.getElementById("submit-button");
+    const cancelSearchButton = document.getElementById("cancel-search");
     const progressEl = document.getElementById("progress");
     const errorEl = document.getElementById("error");
     const resultEl = document.getElementById("result");
@@ -604,6 +622,11 @@ section { margin-top: 1.25rem; }
     const modalCancel = document.getElementById("modal-cancel");
     let collections = [];
     let pendingSave = null;
+    let shell = null;
+    let searchAbort = null;
+    let searchSeq = 0;
+    let currentWarnings = [];
+    const paperStates = new Map();
 
     document.querySelectorAll("#prompt-chips .chip").forEach((chip) => {
       chip.addEventListener("click", () => {
@@ -722,111 +745,510 @@ section { margin-top: 1.25rem; }
       }
     }
 
-    function renderPapers(papers) {
-      clear(papersEl);
-      if (!papers || papers.length === 0) {
-        papersEl.appendChild(el("p", "Tidak ada paper.", "muted"));
+    function addLocalUploadControl(collectionId, paper, statusEl, saveButton) {
+      if (!statusEl || !statusEl.parentElement) return;
+      if (statusEl.parentElement.querySelector("[data-local-upload]")) return;
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "application/pdf";
+      input.hidden = true;
+      const upload = el("button", "Upload Local PDF", "secondary");
+      upload.type = "button";
+      upload.dataset.localUpload = "true";
+      upload.addEventListener("click", () => input.click());
+      input.addEventListener("change", async () => {
+        const file = input.files && input.files[0];
+        if (!file) return;
+        statusEl.className = "muted";
+        statusEl.textContent = "Mengunggah dan mengindeks PDF lokal...";
+        const body = new FormData();
+        body.append("paper", JSON.stringify(paper));
+        body.append("file", file);
+        try {
+          const response = await fetch(
+            "/api/collections/" + encodeURIComponent(collectionId) + "/upload",
+            { method: "POST", body }
+          );
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || "Gagal mengunggah PDF.");
+          statusEl.className = "muted";
+          statusEl.textContent = "PDF lokal tersimpan dan diindeks di koleksi.";
+          upload.remove();
+          if (saveButton) saveButton.disabled = true;
+        } catch (error) {
+          statusEl.className = "error";
+          statusEl.textContent = error instanceof Error ? error.message : String(error);
+        } finally {
+          input.value = "";
+        }
+      });
+      statusEl.parentElement.append(upload, input);
+    }
+
+    function paperCardId(key) {
+      return CiteSeekShell.domId("paper", key);
+    }
+
+    function similarityOf(paper) {
+      if (!paper) return null;
+      if (typeof paper.similarity === "number" && Number.isFinite(paper.similarity)) {
+        return paper.similarity;
+      }
+      if (typeof paper.score === "number" && Number.isFinite(paper.score)) return paper.score;
+      return null;
+    }
+
+    function updateCardScore(card, paper) {
+      const slot = card.querySelector(".cs-score-slot");
+      if (!slot) return;
+      clear(slot);
+      const similarity = similarityOf(paper);
+      if (similarity === null) {
+        slot.appendChild(el("span", "menghitung…", "badge cs-calculating"));
         return;
       }
-      for (const paper of papers) {
-        const card = el("div", null, "card");
-        card.appendChild(el("strong", paper.title || "(tanpa judul)"));
-        const pdfUrl = safeHttpUrl(paper.pdf_url);
-        if (paper.is_preprint) card.appendChild(el("span", "preprint", "badge"));
-        card.appendChild(
-          el("span", pdfUrl ? "PDF Tersedia" : "Abstrak / Metadata Saja", "badge")
-        );
-        card.appendChild(el("div", (paper.authors || []).join(", "), "muted"));
-        const meta = [paper.journal, paper.year].filter(Boolean).join(" · ");
-        if (meta) card.appendChild(el("div", meta, "muted"));
-        const links = el("div", null, "row");
-        if (paper.doi) {
-          const doi = el("a", "DOI: " + paper.doi);
-          doi.href = "https://doi.org/" + encodeURI(paper.doi);
-          doi.target = "_blank";
-          doi.rel = "noopener noreferrer";
-          links.appendChild(doi);
-          links.appendChild(document.createTextNode(" "));
-        }
-        if (pdfUrl) {
-          const link = el("a", "PDF");
-          link.href = pdfUrl;
+      const percent = Math.round(Math.max(0, Math.min(1, similarity)) * 100);
+      slot.appendChild(el("span", "Kemiripan " + percent + "%", "badge"));
+    }
+
+    function createPaperCard(paper, key) {
+      const card = el("div", null, "card");
+      card.id = paperCardId(key);
+      card.dataset.paperKey = key;
+      card._csPaper = paper;
+      card.appendChild(el("strong", paper.title || "(tanpa judul)"));
+      const pdfUrl = safeHttpUrl(paper.pdf_url);
+      const badges = el("span", null, "cs-paper-badges");
+      if (paper.is_preprint) badges.appendChild(el("span", "preprint", "badge"));
+      if (paper.language) badges.appendChild(el("span", String(paper.language).toUpperCase(), "badge"));
+      badges.appendChild(el("span", pdfUrl ? "PDF Tersedia" : "Abstrak / Metadata Saja", "badge"));
+      badges.appendChild(el("span", null, "cs-score-slot"));
+      card.appendChild(badges);
+      card.appendChild(el("div", (paper.authors || []).join(", "), "muted"));
+      const meta = [paper.journal, paper.year].filter(Boolean).join(" · ");
+      if (meta) card.appendChild(el("div", meta, "muted"));
+      const links = el("div", null, "row");
+      if (paper.doi) {
+        const doi = el("a", "DOI: " + paper.doi);
+        doi.href = "https://doi.org/" + encodeURI(paper.doi);
+        doi.target = "_blank";
+        doi.rel = "noopener noreferrer";
+        links.appendChild(doi);
+        links.appendChild(document.createTextNode(" "));
+      }
+      if (pdfUrl) {
+        const link = el("a", "PDF");
+        link.href = pdfUrl;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        links.appendChild(link);
+      } else {
+        const openUrl = safeHttpUrl(paper.url);
+        if (openUrl) {
+          const link = el("a", "Buka Tautan");
+          link.href = openUrl;
           link.target = "_blank";
           link.rel = "noopener noreferrer";
           links.appendChild(link);
-        } else {
-          const openUrl = safeHttpUrl(paper.url);
-          if (openUrl) {
-            const link = el("a", "Buka Tautan");
-            link.href = openUrl;
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-            links.appendChild(link);
-          }
         }
-        card.appendChild(links);
-        if (paper.id) {
-          const exportRow = el("div", null, "row");
-          exportRow.appendChild(el("span", "Ekspor sitasi:", "muted"));
-          for (const [format, label] of [["apa", "APA"], ["ieee", "IEEE"], ["bibtex", "BibTeX"]]) {
-            const link = el("a", label);
-            link.href =
-              "/api/export/citations?paper_id=" +
-              encodeURIComponent(paper.id) +
-              "&format=" +
-              format;
-            exportRow.appendChild(link);
-          }
-          card.appendChild(exportRow);
-        }
-        const controls = el("div", null, "row");
-        const status = el("span", "", "muted");
-        const save = el("button", pdfUrl ? "Unduh PDF ke Koleksi" : "Simpan ke Koleksi");
-        save.type = "button";
-        save.addEventListener("click", () => {
-          openSaveModal(paper, save, status).catch((err) => {
-            status.className = "error";
-            status.textContent = err instanceof Error ? err.message : String(err);
-            save.disabled = false;
-          });
-        });
-        controls.appendChild(save);
-        controls.appendChild(status);
-        card.appendChild(controls);
-        if (paper.abstract) {
-          const details = el("details");
-          details.appendChild(el("summary", "Abstrak"));
-          details.appendChild(el("p", paper.abstract));
-          card.appendChild(details);
-        }
-        papersEl.appendChild(card);
       }
+      card.appendChild(links);
+      if (paper.id) {
+        const exportRow = el("div", null, "row");
+        exportRow.appendChild(el("span", "Ekspor sitasi:", "muted"));
+        for (const [format, label] of [["apa", "APA"], ["ieee", "IEEE"], ["bibtex", "BibTeX"]]) {
+          const link = el("a", label);
+          link.href =
+            "/api/export/citations?paper_id=" +
+            encodeURIComponent(paper.id) +
+            "&format=" +
+            format;
+          exportRow.appendChild(link);
+        }
+        card.appendChild(exportRow);
+      }
+      const controls = el("div", null, "row");
+      const status = el("span", "", "muted");
+      const save = el("button", pdfUrl ? "Unduh PDF ke Koleksi" : "Simpan ke Koleksi");
+      save.type = "button";
+      save.addEventListener("click", () => {
+        openSaveModal(card._csPaper || paper, save, status).catch((err) => {
+          status.className = "error";
+          status.textContent = err instanceof Error ? err.message : String(err);
+          save.disabled = false;
+        });
+      });
+      controls.appendChild(save);
+      controls.appendChild(status);
+      card.appendChild(controls);
+      if (paper.abstract) {
+        const details = el("details");
+        details.appendChild(el("summary", "Abstrak"));
+        details.appendChild(el("p", paper.abstract));
+        card.appendChild(details);
+      }
+      updateCardScore(card, paper);
+      return card;
     }
 
-    function renderResult(result) {
-      renderWarnings(warningsEl, result.warnings);
-      renderPapers(result.papers);
+    function addPaper(paper) {
+      const key = CiteSeekShell.paperKey(paper);
+      if (paperStates.has(key)) return paperStates.get(key).card;
+      const card = createPaperCard(paper, key);
+      paperStates.set(key, { paper, card });
+      papersEl.appendChild(card);
       resultEl.hidden = false;
       document.body.classList.add("has-results");
+      return card;
     }
 
-    async function pollJob(jobId) {
-      while (true) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        const response = await fetch("/api/jobs/" + encodeURIComponent(jobId));
-        const job = await response.json();
-        if (!response.ok) {
-          throw new Error(job.error || "Gagal membaca status job.");
+    function clearPapers() {
+      clear(papersEl);
+      paperStates.clear();
+    }
+
+    function setWarnings(list) {
+      currentWarnings = Array.isArray(list) ? list.slice() : [];
+      renderWarnings(warningsEl, currentWarnings);
+    }
+
+    function addWarning(text) {
+      if (!text) return;
+      if (!currentWarnings.includes(text)) {
+        currentWarnings.push(text);
+        renderWarnings(warningsEl, currentWarnings);
+      }
+    }
+
+    function buildSidebarItems(papers) {
+      return (papers || []).map((paper) => {
+        const key = CiteSeekShell.paperKey(paper);
+        return {
+          key,
+          cardId: paperCardId(key),
+          title: paper.title || "(tanpa judul)",
+          percent: similarityOf(paper),
+        };
+      });
+    }
+
+    function applyFinal(response) {
+      const papers = Array.isArray(response.papers) ? response.papers : [];
+      if (Array.isArray(response.warnings)) setWarnings(response.warnings);
+      if (papers.length === 0) {
+        clearPapers();
+        papersEl.appendChild(el("p", "Tidak ada paper.", "muted"));
+        resultEl.hidden = false;
+        document.body.classList.add("has-results");
+        return papers;
+      }
+      const finalKeys = new Set();
+      const ordered = [];
+      for (const paper of papers) {
+        const key = CiteSeekShell.paperKey(paper);
+        finalKeys.add(key);
+        let state = paperStates.get(key);
+        if (!state) {
+          const card = createPaperCard(paper, key);
+          state = { paper, card };
+          paperStates.set(key, state);
+          papersEl.appendChild(card);
+        } else {
+          state.paper = paper;
+          state.card._csPaper = paper;
+          updateCardScore(state.card, paper);
         }
-        progressEl.textContent = job.message || "";
-        if (job.status === "done") {
-          renderResult(job.result || {});
-          return;
-        }
-        if (job.status === "failed") {
-          throw new Error(job.error || "Job gagal.");
+        ordered.push(state.card);
+      }
+      for (const [key, state] of Array.from(paperStates.entries())) {
+        if (!finalKeys.has(key)) {
+          state.card.remove();
+          paperStates.delete(key);
         }
       }
+      resultEl.hidden = false;
+      document.body.classList.add("has-results");
+      CiteSeekShell.flipReorder(papersEl, ordered, true);
+      return papers;
+    }
+
+    function parseSseBlock(block) {
+      let eventName = "";
+      const dataLines = [];
+      for (const rawLine of block.split(/\r?\n/)) {
+        if (!rawLine || rawLine.startsWith(":")) continue;
+        if (rawLine.startsWith("event:")) eventName = rawLine.slice(6).trim();
+        else if (rawLine.startsWith("data:")) dataLines.push(rawLine.slice(5).trimStart());
+      }
+      if (!dataLines.length) return null;
+      let data;
+      try {
+        data = JSON.parse(dataLines.join("\n"));
+      } catch (err) {
+        return null;
+      }
+      return { name: eventName || (data && data.event) || "", data: data || {} };
+    }
+
+    function setUrlSession(id) {
+      const url = new URL(window.location.href);
+      if (id) url.searchParams.set("s", id);
+      else url.searchParams.delete("s");
+      window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+    }
+
+    function abortSearch() {
+      searchSeq += 1;
+      if (searchAbort) {
+        try {
+          searchAbort.abort();
+        } catch (err) {
+          /* already finished */
+        }
+        searchAbort = null;
+      }
+      submitButton.disabled = false;
+      cancelSearchButton.hidden = true;
+      if (shell) {
+        shell.sources.stopLoading();
+        shell.sources.setSkeleton(0);
+      }
+    }
+
+    async function runSearch(payload) {
+      abortSearch();
+      shell.closeViewer();
+      const seq = ++searchSeq;
+      const controller = new AbortController();
+      searchAbort = controller;
+      errorEl.textContent = "";
+      clearPapers();
+      setWarnings([]);
+      resultEl.hidden = true;
+      document.body.classList.remove("has-results");
+      submitButton.disabled = true;
+      cancelSearchButton.hidden = false;
+      progressEl.textContent = "Memulai pencarian...";
+      shell.sessions.setActive(null);
+      setUrlSession(null);
+      shell.sources.clear();
+      shell.sources.startLoading("Menyiapkan pencarian…", 0);
+
+      let totalSources = 0;
+      let doneSources = 0;
+      let sessionId = null;
+      const phaseText = () =>
+        "Mencari di " + totalSources + " sumber (" + Math.min(doneSources, totalSources) + "/" + totalSources + " selesai)";
+
+      const handleEvent = (name, data) => {
+        if (seq !== searchSeq) return;
+        const eventName = name || (data && data.event);
+        if (eventName === "started") {
+          sessionId = data.session_id || null;
+          totalSources = Array.isArray(data.sources) ? data.sources.length : 0;
+          doneSources = 0;
+          shell.sources.setPhase(phaseText());
+          shell.sources.setSkeleton(totalSources);
+          progressEl.textContent = phaseText();
+          return;
+        }
+        if (eventName === "source_done") {
+          doneSources += 1;
+          shell.sources.setPhase(phaseText());
+          shell.sources.setSkeleton(Math.max(0, totalSources - doneSources));
+          progressEl.textContent = phaseText();
+          if (data.warning) addWarning(data.warning);
+          for (const paper of (Array.isArray(data.papers) ? data.papers : [])) {
+            const key = CiteSeekShell.paperKey(paper);
+            if (paperStates.has(key)) continue;
+            addPaper(paper);
+            shell.sources.addItem({
+              key,
+              cardId: paperCardId(key),
+              title: paper.title || "(tanpa judul)",
+              percent: null,
+            });
+          }
+          return;
+        }
+        if (eventName === "source_failed") {
+          doneSources += 1;
+          shell.sources.setPhase(phaseText());
+          shell.sources.setSkeleton(Math.max(0, totalSources - doneSources));
+          progressEl.textContent = phaseText();
+          if (data.warning) addWarning(data.warning);
+          return;
+        }
+        if (eventName === "scoring") {
+          shell.sources.setPhase("Menghitung kemiripan");
+          shell.sources.setSkeleton(0);
+          progressEl.textContent = "Menghitung kemiripan...";
+          return;
+        }
+        if (eventName === "final") {
+          shell.sources.setPhase("Menyusun peringkat");
+          const response = data.response || {};
+          const papers = applyFinal(response);
+          shell.sources.finalize(buildSidebarItems(papers), true);
+          const finalId = data.session_id || sessionId;
+          if (finalId) {
+            shell.sessions.setActive(finalId);
+            setUrlSession(finalId);
+          }
+          progressEl.textContent = "";
+          shell.sessions.refresh();
+          return;
+        }
+        if (eventName === "error") {
+          throw new Error(data.message || "Pencarian gagal.");
+        }
+      };
+
+      try {
+        const response = await fetch("/api/search/stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          let data = {};
+          try {
+            data = await response.json();
+          } catch (err) {
+            data = {};
+          }
+          throw new Error(data.error || "Permintaan gagal.");
+        }
+        if (!response.body) throw new Error("Browser tidak mendukung respons streaming.");
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const chunk = await reader.read();
+          if (seq !== searchSeq) break;
+          if (chunk.done) break;
+          buffer += decoder.decode(chunk.value, { stream: true });
+          let boundary = buffer.indexOf("\n\n");
+          while (boundary !== -1) {
+            const block = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            const parsed = parseSseBlock(block);
+            if (parsed) handleEvent(parsed.name, parsed.data);
+            boundary = buffer.indexOf("\n\n");
+          }
+        }
+        if (buffer.trim() && seq === searchSeq) {
+          const parsed = parseSseBlock(buffer);
+          if (parsed) handleEvent(parsed.name, parsed.data);
+        }
+      } catch (err) {
+        if (seq !== searchSeq) return;
+        if (err && err.name === "AbortError") {
+          progressEl.textContent = "Pencarian dibatalkan.";
+        } else {
+          errorEl.textContent = err instanceof Error ? err.message : String(err);
+          progressEl.textContent = "";
+        }
+        shell.sources.stopLoading();
+        shell.sources.setSkeleton(0);
+      } finally {
+        if (seq === searchSeq) {
+          searchAbort = null;
+          submitButton.disabled = false;
+          cancelSearchButton.hidden = true;
+        }
+      }
+    }
+
+    function applyFiltersFromSession(filters) {
+      if (!filters) return;
+      document.getElementById("year-from").value =
+        filters.year_from === null || filters.year_from === undefined ? "" : filters.year_from;
+      document.getElementById("year-to").value =
+        filters.year_to === null || filters.year_to === undefined ? "" : filters.year_to;
+      document.getElementById("journal-only").checked = Boolean(filters.journal_only);
+      document.getElementById("pdf-available").checked = Boolean(filters.pdf_available);
+      document.getElementById("language-filter").value = filters.language || "";
+    }
+
+    function renderSearchSession(session) {
+      const results = session.results || null;
+      shell.sources.clear();
+      clearPapers();
+      setWarnings([]);
+      errorEl.textContent = "";
+      progressEl.textContent = "";
+      questionEl.value = session.question || "";
+      applyFiltersFromSession(session.filters || (results && results.filters));
+      if (!results || results.kind !== "search") {
+        papersEl.appendChild(el("p", "Sesi lama ini tidak memiliki snapshot hasil pencarian.", "muted"));
+        resultEl.hidden = false;
+        document.body.classList.add("has-results");
+        shell.sources.finalize([], false);
+        return;
+      }
+      const papers = (Array.isArray(results.results) ? results.results : []).map((item) => {
+        const paper = Object.assign({}, item);
+        delete paper.rank;
+        if (paper.similarity === null || paper.similarity === undefined) {
+          if (typeof item.score === "number") paper.similarity = item.score;
+        }
+        delete paper.score;
+        return paper;
+      });
+      setWarnings(results.warnings || []);
+      if (papers.length === 0) {
+        papersEl.appendChild(el("p", "Tidak ada paper.", "muted"));
+      } else {
+        for (const paper of papers) {
+          const key = CiteSeekShell.paperKey(paper);
+          const card = createPaperCard(paper, key);
+          paperStates.set(key, { paper, card });
+          papersEl.appendChild(card);
+        }
+      }
+      resultEl.hidden = false;
+      document.body.classList.add("has-results");
+      shell.sources.finalize(buildSidebarItems(papers), false);
+    }
+
+    async function openSessionById(id) {
+      abortSearch();
+      try {
+        const response = await fetch("/api/sessions/" + encodeURIComponent(id));
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Sesi tidak ditemukan.");
+        const session = data.session || {};
+        if (session.kind && session.kind !== "search") {
+          window.location.href = "/chat?s=" + encodeURIComponent(id);
+          return;
+        }
+        shell.closeViewer();
+        shell.sessions.setActive(id);
+        setUrlSession(id);
+        renderSearchSession(session);
+      } catch (err) {
+        errorEl.textContent = err instanceof Error ? err.message : String(err);
+        progressEl.textContent = "";
+      }
+    }
+
+    function newSession() {
+      abortSearch();
+      shell.closeViewer();
+      shell.sessions.setActive(null);
+      setUrlSession(null);
+      clearPapers();
+      setWarnings([]);
+      errorEl.textContent = "";
+      progressEl.textContent = "";
+      questionEl.value = "";
+      resultEl.hidden = true;
+      document.body.classList.remove("has-results");
+      shell.sources.clear();
+      shell.sources.finalize([], false);
+      questionEl.focus();
     }
 
     modalSelect.addEventListener("change", syncNewCollectionField);
@@ -866,11 +1288,16 @@ section { margin-top: 1.25rem; }
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "Gagal menyimpan paper.");
         const saved = data.paper || {};
+        const savedStatusEl = pendingSave.statusEl;
+        const savedButton = pendingSave.button;
         pendingSave.statusEl.className = "muted";
         pendingSave.statusEl.textContent = saved.abstract_only
           ? "Tersimpan sebagai abstrak/metadata di koleksi."
           : "PDF tersimpan dan diindeks di koleksi.";
         closeSaveModal();
+        if (!hasPdf || saved.abstract_only) {
+          addLocalUploadControl(collectionId, saved, savedStatusEl, savedButton);
+        }
       } catch (err) {
         modalStatus.className = "error";
         modalStatus.textContent = err instanceof Error ? err.message : String(err);
@@ -878,45 +1305,60 @@ section { margin-top: 1.25rem; }
       }
     });
 
+    shell = CiteSeekShell.create({
+      kind: "search",
+      onOpenSession: (session) => {
+        openSessionById(session.id);
+      },
+      onNewSession: newSession,
+      onSessionDeleted: (id) => {
+        const active = new URLSearchParams(window.location.search).get("s");
+        if (active === id) newSession();
+      },
+    });
+
+    cancelSearchButton.addEventListener("click", () => {
+      abortSearch();
+      errorEl.textContent = "";
+      progressEl.textContent = "Pencarian dibatalkan.";
+    });
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      errorEl.textContent = "";
-      resultEl.hidden = true;
-      document.body.classList.remove("has-results");
-      progressEl.textContent = "Mencari referensi...";
-      submitButton.disabled = true;
-      try {
-        const question = questionEl.value;
-        const payload = {
-          question,
-          filters: {
-            year_from: numberOrNull("year-from"),
-            year_to: numberOrNull("year-to"),
-            journal_only: document.getElementById("journal-only").checked,
-            pdf_available: document.getElementById("pdf-available").checked,
-          },
-        };
-        const response = await fetch("/api/search", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        const data = await response.json();
-        if (!response.ok) {
-          throw new Error(data.error || "Permintaan gagal.");
+      if (searchAbort) return;
+      const question = questionEl.value.trim();
+      if (!question) {
+        questionEl.focus();
+        return;
+      }
+      await runSearch({
+        question,
+        filters: {
+          year_from: numberOrNull("year-from"),
+          year_to: numberOrNull("year-to"),
+          journal_only: document.getElementById("journal-only").checked,
+          pdf_available: document.getElementById("pdf-available").checked,
+          language: document.getElementById("language-filter").value || null,
+        },
+      });
+    });
+
+    window.addEventListener("pagehide", () => {
+      if (searchAbort) {
+        try {
+          searchAbort.abort();
+        } catch (err) {
+          /* already finished */
         }
-        await pollJob(data.job_id);
-      } catch (err) {
-        errorEl.textContent = err instanceof Error ? err.message : String(err);
-        progressEl.textContent = "";
-      } finally {
-        submitButton.disabled = false;
       }
     });
 
     loadCollections().catch((err) => {
       errorEl.textContent = err instanceof Error ? err.message : String(err);
     });
+
+    const deepLinkSession = new URLSearchParams(window.location.search).get("s");
+    if (deepLinkSession) openSessionById(deepLinkSession);
   </script>
 </body>
 </html>

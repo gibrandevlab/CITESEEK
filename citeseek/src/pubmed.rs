@@ -150,6 +150,9 @@ fn normalize_article(node: &XmlNode) -> Paper {
         is_preprint: false,
         abstract_only: false,
         file_hash: None,
+        pdf_rel_path: None,
+        language: None,
+        similarity: None,
     }
 }
 
@@ -367,7 +370,7 @@ mod tests {
             .and(query_param("api_key", "ncbi-key"))
             .and(header(
                 "user-agent",
-                "CiteSeek/1.0 (+https://github.com/gibrandevlab/CITESEEK; gibrandevlab)",
+                crate::source_http::USER_AGENT,
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "esearchresult": {"idlist": ["12345"]}

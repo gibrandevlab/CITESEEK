@@ -14,6 +14,8 @@ use crate::source_http::{
 const FIELDS: &str =
     "title,abstract,year,venue,authors,externalIds,openAccessPdf,citationCount,url,tldr";
 const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(1000);
+/// With an API key configured the default 1s spacing can be relaxed.
+const API_KEY_MIN_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Deserialize)]
 struct SearchResponse {
@@ -97,11 +99,15 @@ fn normalize_paper(item: S2Paper) -> Paper {
         is_preprint: false,
         abstract_only: false,
         file_hash: None,
+        pdf_rel_path: None,
+        language: None,
+        similarity: None,
     }
 }
 
-/// Semantic Scholar paper search client with its own 1 req/s limiter, timeout,
-/// bounded retries, and base URL override.
+/// Semantic Scholar paper search client with its own sequential limiter
+/// (1s spacing without an API key, 500ms with one), timeout, bounded retries,
+/// and base URL override.
 #[derive(Clone)]
 pub struct SemanticScholarClient {
     http: reqwest::Client,
@@ -117,6 +123,13 @@ impl SemanticScholarClient {
         api_key: impl Into<String>,
         contact_email: &str,
     ) -> Result<Self, AppError> {
+        let api_key = api_key.into();
+        let has_api_key = !api_key.trim().is_empty();
+        let min_interval = if has_api_key {
+            API_KEY_MIN_INTERVAL
+        } else {
+            DEFAULT_MIN_INTERVAL
+        };
         let http = reqwest::Client::builder()
             .timeout(DEFAULT_TIMEOUT)
             .user_agent(user_agent(contact_email))
@@ -125,8 +138,8 @@ impl SemanticScholarClient {
         Ok(Self {
             http,
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            api_key: api_key.into(),
-            rate_limiter: Arc::new(RateLimiter::new(DEFAULT_MIN_INTERVAL)),
+            api_key,
+            rate_limiter: Arc::new(RateLimiter::sequential(min_interval)),
             retry_delay: DEFAULT_RETRY_DELAY,
         })
     }
@@ -137,7 +150,7 @@ impl SemanticScholarClient {
     }
 
     pub fn with_min_interval(mut self, interval: Duration) -> Self {
-        self.rate_limiter = Arc::new(RateLimiter::new(interval));
+        self.rate_limiter = Arc::new(RateLimiter::sequential(interval));
         self
     }
 
@@ -188,7 +201,7 @@ mod tests {
             .and(header("x-api-key", "s2-key"))
             .and(header(
                 "user-agent",
-                "CiteSeek/1.0 (+https://github.com/gibrandevlab/CITESEEK; gibrandevlab)",
+                crate::source_http::USER_AGENT,
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "total": 1,

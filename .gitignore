@@ -1,0 +1,20 @@
+# Build output per versi (dibuat oleh release.ps1 / CI)
+releases/
+
+# Target build Tauri / Cargo
+citeseek/src-tauri/target/
+target/
+
+# Rahasia / konfigurasi lokal
+.env
+.env.*
+!.env.example
+
+# Data lokal & database
+citeseek/data/
+*.db
+*.db-*
+*.sqlite*
+
+# Log/artifact lokal
+test_baseline.log

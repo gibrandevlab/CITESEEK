@@ -69,6 +69,13 @@ pub struct Paper {
     #[serde(default)]
     pub abstract_only: bool,
     pub file_hash: Option<String>,
+    #[serde(default)]
+    pub pdf_rel_path: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    /// Cosine similarity from the search re-rank; response-only.
+    #[serde(default)]
+    pub similarity: Option<f32>,
 }
 
 impl Paper {
@@ -130,6 +137,9 @@ pub struct Filters {
     pub journal_only: bool,
     #[serde(default)]
     pub pdf_available: bool,
+    /// "en", "id", or None for all languages.
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -205,6 +215,15 @@ pub struct HistoryEntry {
     pub embed_model: Option<String>,
     pub paper_ids_json: String,
     pub created_at: String,
+    /// User-facing session title; NULL for legacy rows (derive from question).
+    #[serde(default)]
+    pub session_title: Option<String>,
+    /// running | done | partial | failed. Legacy rows default to done.
+    #[serde(default)]
+    pub status: String,
+    /// Full search/chat snapshot JSON for persisted sessions.
+    #[serde(default)]
+    pub results_json: Option<String>,
 }
 
 #[cfg(test)]

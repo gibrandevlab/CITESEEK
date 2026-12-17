@@ -420,13 +420,14 @@ button:not(.primary):not(.citation):not(.chip):not(.rail-link):hover {
   z-index: 30;
 }
 #quote-panel[hidden] { display: none; }
-#quote-panel canvas { max-width: 100%; border: 1px solid var(--line); }
+#quote-panel iframe { width: 100%; height: 70vh; border: 1px solid var(--line); }
 .panel-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 0.75rem; }
 .panel-header strong { overflow-wrap: anywhere; }
 #quote-text { max-width: none; }
 section { margin-top: 1.5rem; }
 @media (max-width: 700px) { .turn-user { max-width: 94%; } }
   </style>
+  <link rel="stylesheet" href="/static/assets/citeseek-shell.css">
 </head>
 <body>
   <nav class="rail" aria-label="Navigasi utama">
@@ -490,28 +491,16 @@ section { margin-top: 1.5rem; }
       <h2>Percakapan</h2>
       <div id="conversation" class="chat-turns"></div>
     </section>
+    <section id="ranking-section" hidden>
+      <h2>Kartu ranking chunk</h2>
+      <div id="ranking"></div>
+    </section>
     <section id="sources-section" hidden>
       <h2>Sumber sitasi</h2>
       <div id="sources"></div>
     </section>
   </main>
-  <aside id="quote-panel" hidden>
-    <div class="panel-header">
-      <strong id="quote-title">Kutipan</strong>
-      <button type="button" id="quote-close">Tutup</button>
-    </div>
-    <p id="quote-meta" class="muted"></p>
-    <pre class="answer" id="quote-text"></pre>
-    <p id="quote-message" class="muted"></p>
-    <canvas id="quote-canvas"></canvas>
-  </aside>
-  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
-  <script>
-    if (window.pdfjsLib) {
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
-        "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
-    }
-  </script>
+  <script src="/static/assets/citeseek-shell.js"></script>
   <script>
     /* Theme manager */
     (() => {
@@ -560,17 +549,14 @@ section { margin-top: 1.5rem; }
     const chatChips = document.getElementById("chat-chips");
     const conversationSection = document.getElementById("conversation-section");
     const conversationEl = document.getElementById("conversation");
+    const rankingSection = document.getElementById("ranking-section");
+    const rankingEl = document.getElementById("ranking");
     const sourcesSection = document.getElementById("sources-section");
     const sourcesEl = document.getElementById("sources");
-    const quotePanel = document.getElementById("quote-panel");
-    const quoteTitle = document.getElementById("quote-title");
-    const quoteMeta = document.getElementById("quote-meta");
-    const quoteText = document.getElementById("quote-text");
-    const quoteMessage = document.getElementById("quote-message");
-    const quoteCanvas = document.getElementById("quote-canvas");
     const turns = [];
     let collections = [];
-    let quoteToken = 0;
+    let shell = null;
+    let sessionCollectionId = null;
 
     document.querySelectorAll("#chat-chips .chip").forEach((chip) => {
       chip.addEventListener("click", () => {
@@ -678,54 +664,139 @@ section { margin-top: 1.5rem; }
       }
     }
 
-    async function openQuote(paper, citation) {
-      quotePanel.hidden = false;
-      const token = ++quoteToken;
-      quoteTitle.textContent = paper.title || "Kutipan";
-      quoteMeta.textContent = citation.page
-        ? "Halaman " + citation.page
-        : citation.is_abstract
-          ? "Sumber hanya abstrak"
-          : "Halaman tidak tersedia";
-      quoteText.textContent = citation.text || "";
-      quoteMessage.textContent = "";
-      quoteCanvas.width = 0;
-      quoteCanvas.height = 0;
-      const pageNumber = citation.page;
-      if (citation.is_abstract || !pageNumber) {
-        quoteMessage.textContent = citation.is_abstract
-          ? "Sumber ini hanya berupa abstrak; tidak ada halaman PDF yang dapat ditampilkan."
-          : "Nomor halaman tidak tersedia untuk kutipan ini.";
+    function rankedKey(item) {
+      const provider = item.paper_id || item.title || "unknown";
+      const chunk = item.chunk_index === undefined || item.chunk_index === null ? item.rank : item.chunk_index;
+      return "ranked:" + provider + ":" + chunk + ":" + (item.page || 0);
+    }
+
+    function chatCardId(key) {
+      return CiteSeekShell.domId("chat", key);
+    }
+
+    function rankedSidebarItems(ranked) {
+      return (ranked || []).map((item) => {
+        const key = rankedKey(item);
+        return {
+          key,
+          cardId: chatCardId(key),
+          title: item.title || "(tanpa judul)",
+          percent: typeof item.score === "number" ? item.score : null,
+        };
+      });
+    }
+
+    function findPdfTarget(item, pdfTargets) {
+      if (!Array.isArray(pdfTargets)) return null;
+      return (
+        pdfTargets.find(
+          (target) =>
+            target.rank === item.rank && (target.doc_id || target.paper_id) === item.paper_id
+        ) ||
+        pdfTargets.find((target) => target.rank === item.rank) ||
+        pdfTargets.find(
+          (target) =>
+            (target.doc_id || target.paper_id) === item.paper_id && target.page === item.page
+        ) ||
+        null
+      );
+    }
+
+    function renderRankedChunks(ranked, options) {
+      const opts = options || {};
+      clear(rankingEl);
+      rankingSection.hidden = false;
+      if (!ranked || ranked.length === 0) {
+        rankingEl.appendChild(el("p", "Tidak ada chunk penuh yang retrieved.", "muted"));
+        return;
+      }
+      for (const item of ranked) {
+        const card = el("div", null, "card");
+        card.id = chatCardId(rankedKey(item));
+        const score = typeof item.score === "number"
+          ? Math.max(0, Math.min(100, Math.round(item.score * 100))) + "%"
+          : "-";
+        card.appendChild(
+          el("strong", "Rank #" + item.rank + " · skor " + score + " · " + (item.title || "(tanpa judul)"))
+        );
+        card.appendChild(
+          el(
+            "div",
+            item.page ? "Halaman " + item.page : "Halaman tidak tersedia",
+            "muted"
+          )
+        );
+        const snippet = el("p", item.snippet || "");
+        card.appendChild(snippet);
+        if (item.page) {
+          const button = el("button", "Open in PDF (Page " + item.page + ")");
+          button.type = "button";
+          button.setAttribute("aria-label", "Buka halaman " + item.page + " di PDF");
+          button.addEventListener("click", () => {
+            if (item.is_abstract) {
+              shell.viewer.open({
+                title: item.title || "Kutipan",
+                quote: item.snippet || "",
+                message: "Sumber ini hanya berupa abstrak; tidak ada halaman PDF yang dapat ditampilkan.",
+              });
+              return;
+            }
+            const target = findPdfTarget(item, opts.pdfTargets);
+            const collectionId =
+              (target && target.collection_id) || opts.collectionId || sessionCollectionId || collectionSelect.value;
+            const docId = (target && (target.doc_id || target.paper_id)) || item.paper_id;
+            shell.openPdf({
+              collectionId,
+              docId,
+              page: item.page,
+              highlight: item.snippet || "",
+              quote: item.snippet || "",
+              title: item.title || "PDF",
+            });
+          });
+          card.appendChild(button);
+        }
+        rankingEl.appendChild(card);
+      }
+    }
+
+    function openQuote(paper, citation) {
+      const title = paper.title || "Kutipan";
+      if (citation.is_abstract || !citation.page) {
+        shell.viewer.open({
+          title,
+          quote: citation.text || "",
+          message: citation.is_abstract
+            ? "Sumber ini hanya berupa abstrak; tidak ada halaman PDF yang dapat ditampilkan."
+            : "Nomor halaman tidak tersedia untuk kutipan ini.",
+        });
         return;
       }
       if (!paper.id) {
-        quoteMessage.textContent = "Paper tidak memiliki id untuk membuka PDF.";
+        shell.viewer.open({
+          title,
+          quote: citation.text || "",
+          message: "Paper tidak memiliki id untuk membuka PDF.",
+        });
         return;
       }
-      if (!window.pdfjsLib) {
-        quoteMessage.textContent = "Pemuat PDF.js tidak tersedia; periksa koneksi ke CDN.";
+      const collectionId = sessionCollectionId || collectionSelect.value;
+      if (!collectionId) {
+        shell.viewer.open({
+          title,
+          quote: citation.text || "",
+          message: "Pilih koleksi untuk membuka PDF.",
+        });
         return;
       }
-      quoteMessage.textContent = "Memuat PDF...";
-      try {
-        const pdf = await window.pdfjsLib.getDocument(
-          "/api/papers/" + encodeURIComponent(paper.id) + "/pdf"
-        ).promise;
-        if (token !== quoteToken) return;
-        const page = await pdf.getPage(pageNumber);
-        if (token !== quoteToken) return;
-        const viewport = page.getViewport({ scale: 1.2 });
-        quoteCanvas.width = Math.floor(viewport.width);
-        quoteCanvas.height = Math.floor(viewport.height);
-        const context = quoteCanvas.getContext("2d");
-        await page.render({ canvasContext: context, viewport }).promise;
-        if (token !== quoteToken) return;
-        quoteMessage.textContent = "Halaman " + pageNumber;
-      } catch (err) {
-        if (token !== quoteToken) return;
-        quoteMessage.textContent =
-          "PDF tidak dapat dimuat: " + (err instanceof Error ? err.message : String(err));
-      }
+      shell.openPdf({
+        collectionId,
+        docId: paper.id,
+        page: citation.page,
+        highlight: citation.text || "",
+        quote: citation.text || "",
+        title,
+      });
     }
 
     function appendTurn(question, answer, warnings) {
@@ -745,7 +816,7 @@ section { margin-top: 1.5rem; }
       conversationEl.appendChild(aiBubble);
     }
 
-    async function pollJob(jobId) {
+    async function pollJob(jobId, onMessage) {
       while (true) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
         const response = await fetch("/api/jobs/" + encodeURIComponent(jobId));
@@ -754,6 +825,7 @@ section { margin-top: 1.5rem; }
           throw new Error(job.error || "Gagal membaca status job.");
         }
         progressEl.textContent = job.message || "";
+        if (typeof onMessage === "function") onMessage(job.message || "");
         if (job.status === "done") return job.result || {};
         if (job.status === "failed") {
           throw new Error(job.error || "Job gagal.");
@@ -761,19 +833,141 @@ section { margin-top: 1.5rem; }
       }
     }
 
-    collectionSelect.addEventListener("change", () => {
+    function setUrlSession(id) {
+      const url = new URL(window.location.href);
+      if (id) url.searchParams.set("s", id);
+      else url.searchParams.delete("s");
+      window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+    }
+
+    function chatPhase(message) {
+      if (!shell) return;
+      const text = String(message || "");
+      if (/menyusun jawaban/i.test(text)) shell.sources.setPhase("Menyusun peringkat");
+      else if (/mencari kutipan/i.test(text)) shell.sources.setPhase("Mengambil sumber...");
+      else if (/menulis ulang/i.test(text)) shell.sources.setPhase("Mengambil sumber...");
+      else if (text) shell.sources.setPhase(text);
+    }
+
+    function resetConversationUi() {
       turns.length = 0;
       clear(conversationEl);
       clear(sourcesEl);
+      clear(rankingEl);
       conversationSection.hidden = true;
+      rankingSection.hidden = true;
       sourcesSection.hidden = true;
       chatChips.hidden = false;
       errorEl.textContent = "";
+      progressEl.textContent = "Tekan Ctrl+Enter untuk kirim";
+      sessionCollectionId = null;
+      shell.sources.clear();
+      shell.sources.finalize([], false);
+    }
+
+    function newChatSession() {
+      shell.closeViewer();
+      resetConversationUi();
+      shell.sessions.setActive(null);
+      setUrlSession(null);
+      messageEl.value = "";
+    }
+
+    function restoreChatSession(session) {
+      const results = session.results || {};
+      const collectionId = results.collection_id || session.collection_id || "";
+      if (
+        collectionId &&
+        Array.from(collectionSelect.options).some((option) => option.value === collectionId)
+      ) {
+        collectionSelect.value = collectionId;
+      }
+      sessionCollectionId = collectionId || null;
+      turns.length = 0;
+      clear(conversationEl);
+      clear(rankingEl);
+      clear(sourcesEl);
+      errorEl.textContent = "";
+      progressEl.textContent = "Tekan Ctrl+Enter untuk kirim";
+      conversationSection.hidden = true;
+      rankingSection.hidden = true;
+      sourcesSection.hidden = true;
+      chatChips.hidden = false;
+
+      const messages = Array.isArray(results.messages) ? results.messages : [];
+      let pendingQuestion = "";
+      for (const message of messages) {
+        if (message.role === "user") {
+          pendingQuestion = message.content || "";
+        } else if (message.role === "assistant") {
+          appendTurn(pendingQuestion, message.content || "", []);
+          turns.push({ question: pendingQuestion, answer: message.content || "" });
+          pendingQuestion = "";
+        }
+      }
+      if (messages.length === 0 && (session.question || session.answer)) {
+        appendTurn(session.question || "", session.answer || "", results.warnings || []);
+        turns.push({ question: session.question || "", answer: session.answer || "" });
+      }
+      if (turns.length > 0) {
+        conversationSection.hidden = false;
+        chatChips.hidden = true;
+      }
+
+      renderRankedChunks(results.ranked || [], {
+        collectionId,
+        pdfTargets: results.pdf_targets || [],
+      });
+      const sourceGroups = Array.isArray(results.sources)
+        ? results.sources
+        : Array.isArray(session.sources)
+          ? session.sources
+          : [];
+      renderSourceGroups(sourceGroups);
+      shell.sources.clear();
+      shell.sources.finalize(rankedSidebarItems(results.ranked || []), false);
+      messageEl.value = "";
+    }
+
+    async function openSessionById(id) {
+      shell.closeViewer();
+      errorEl.textContent = "";
+      try {
+        const response = await fetch("/api/sessions/" + encodeURIComponent(id));
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Sesi tidak ditemukan.");
+        const session = data.session || {};
+        if (session.kind && session.kind !== "chat") {
+          window.location.href = "/?s=" + encodeURIComponent(id);
+          return;
+        }
+        shell.sessions.setActive(id);
+        setUrlSession(id);
+        restoreChatSession(session);
+      } catch (err) {
+        errorEl.textContent = err instanceof Error ? err.message : String(err);
+        progressEl.textContent = "Tekan Ctrl+Enter untuk kirim";
+      }
+    }
+
+    collectionSelect.addEventListener("change", () => {
+      shell.closeViewer();
+      resetConversationUi();
+      shell.sessions.setActive(null);
+      setUrlSession(null);
+      messageEl.value = "";
     });
 
-    document.getElementById("quote-close").addEventListener("click", () => {
-      quoteToken += 1;
-      quotePanel.hidden = true;
+    shell = CiteSeekShell.create({
+      kind: "chat",
+      onOpenSession: (session) => {
+        openSessionById(session.id);
+      },
+      onNewSession: newChatSession,
+      onSessionDeleted: (id) => {
+        const active = new URLSearchParams(window.location.search).get("s");
+        if (active === id) newChatSession();
+      },
     });
 
     form.addEventListener("submit", async (event) => {
@@ -781,6 +975,7 @@ section { margin-top: 1.5rem; }
       errorEl.textContent = "";
       progressEl.textContent = "Mengirim pesan...";
       sendButton.disabled = true;
+      shell.closeViewer();
       try {
         const message = messageEl.value.trim();
         if (!message) return;
@@ -792,6 +987,8 @@ section { margin-top: 1.5rem; }
           question: turn.question,
           answer: turn.answer,
         }));
+        shell.sources.clear();
+        shell.sources.startLoading("Mengambil sumber...", 0);
         const response = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -805,25 +1002,50 @@ section { margin-top: 1.5rem; }
         if (!response.ok) {
           throw new Error(data.error || "Permintaan gagal.");
         }
-        const result = await pollJob(data.job_id);
+        const result = await pollJob(data.job_id, (jobMessage) => chatPhase(jobMessage));
+        shell.sources.setPhase("Menyusun peringkat");
         const question = result.question || message;
         const answer = result.answer || "";
         appendTurn(question, answer, result.warnings);
         turns.push({ question, answer });
+        sessionCollectionId = collectionId;
+        renderRankedChunks(result.ranked, { collectionId, pdfTargets: null });
         renderSourceGroups(result.sources);
+        shell.sources.finalize(rankedSidebarItems(result.ranked || []), true);
         messageEl.value = "";
         progressEl.textContent = "Tekan Ctrl+Enter untuk kirim";
+        await shell.sessions.refresh();
+        const match = shell.sessions
+          .getSessions()
+          .find(
+            (session) =>
+              session.kind === "chat" &&
+              session.question === message &&
+              session.status !== "running"
+          );
+        if (match) {
+          shell.sessions.setActive(match.id);
+          setUrlSession(match.id);
+        }
       } catch (err) {
         errorEl.textContent = err instanceof Error ? err.message : String(err);
         progressEl.textContent = "Tekan Ctrl+Enter untuk kirim";
+        shell.sources.stopLoading();
+        shell.sources.setSkeleton(0);
       } finally {
         sendButton.disabled = false;
       }
     });
 
-    loadCollections().catch((err) => {
-      errorEl.textContent = err instanceof Error ? err.message : String(err);
-    });
+    loadCollections()
+      .then(() => {
+        const deepLinkSession = new URLSearchParams(window.location.search).get("s");
+        if (deepLinkSession) return openSessionById(deepLinkSession);
+        return null;
+      })
+      .catch((err) => {
+        errorEl.textContent = err instanceof Error ? err.message : String(err);
+      });
   </script>
 </body>
 </html>

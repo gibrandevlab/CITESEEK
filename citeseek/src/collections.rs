@@ -10,6 +10,7 @@ use crate::models::{Collection, Paper, Source};
 use crate::papers;
 use crate::search;
 use crate::store;
+use crate::workspace;
 
 const COLLECTION_NAME_MAX: usize = 255;
 
@@ -192,7 +193,7 @@ pub async fn list_collection_papers(
     let rows = sqlx::query(
         "SELECT p.id, p.title, p.authors, p.journal, p.year, p.doi, p.abstract, \
          p.pdf_url, p.url, p.source, p.cited_by_count, p.is_preprint, \
-         p.abstract_only, p.file_hash \
+         p.abstract_only, p.file_hash, p.pdf_rel_path, p.language \
          FROM papers p JOIN collection_papers cp ON cp.paper_id = p.id \
          WHERE cp.collection_id = ? ORDER BY cp.added_at DESC, p.title",
     )
@@ -211,17 +212,23 @@ pub async fn save_paper_to_collection(
     collection_id: &str,
     mut paper: Paper,
 ) -> Result<Paper, AppError> {
-    require_collection(&state.db, collection_id).await?;
+    let collection = require_collection(&state.db, collection_id).await?;
     search::ensure_paper_id(&mut paper);
     let paper_id = paper
         .id
         .clone()
         .ok_or_else(|| AppError::Internal("paper tanpa id".to_string()))?;
     let stored = store::get_paper(&state.db, &paper_id).await?;
-    let already = store::paper_ingested(&state.db, &paper_id, state.embed.model()).await?;
+    let current_model = state.embed.resolve_model().await?;
+    let already = store::paper_ingested(&state.db, &paper_id, &current_model).await?;
     let stored_fulltext = stored
         .as_ref()
         .is_some_and(|existing| !existing.abstract_only && existing.file_hash.is_some());
+    let workspace_root = workspace::current_root(
+        &state.db,
+        std::path::Path::new(&state.config.workspace_root),
+    )
+    .await?;
     if already && stored_fulltext {
         if let Some(existing) = stored {
             paper = existing;
@@ -233,9 +240,10 @@ pub async fn save_paper_to_collection(
             .clone()
             .filter(|url| !url.trim().is_empty())
         {
-            match ingestion::ingest_pdf_url(
+            match ingestion::ingest_pdf_url_into_workspace(
                 &state.http,
-                std::path::Path::new(&state.config.data_dir),
+                &workspace_root,
+                &collection.name,
                 &state.db,
                 &state.embed,
                 &state.converter,
@@ -320,7 +328,7 @@ pub async fn upload_pdf_to_collection(
     fields: UploadFields,
     bytes: &[u8],
 ) -> Result<UploadOutcome, AppError> {
-    require_collection(&state.db, collection_id).await?;
+    let collection = require_collection(&state.db, collection_id).await?;
     let from_paper = fields.paper.is_some();
     let mut paper = fields.paper.unwrap_or_else(|| Paper {
         source: Source::Upload,
@@ -374,8 +382,14 @@ pub async fn upload_pdf_to_collection(
         ));
     }
     search::ensure_paper_id(&mut paper);
-    ingestion::ingest_pdf_bytes(
-        std::path::Path::new(&state.config.data_dir),
+    let workspace_root = workspace::current_root(
+        &state.db,
+        std::path::Path::new(&state.config.workspace_root),
+    )
+    .await?;
+    ingestion::ingest_pdf_bytes_into_workspace(
+        &workspace_root,
+        &collection.name,
         &state.db,
         &state.embed,
         &state.converter,

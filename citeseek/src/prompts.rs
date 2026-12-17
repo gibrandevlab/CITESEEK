@@ -8,7 +8,10 @@ pub const QUERY_EXPANSION_PROMPT: &str = r#"You are a scientific literature sear
 Convert the user's question into {n_queries} diverse search queries for
 OpenAlex/Crossref. Use precise scientific terms and synonyms; include
 abbreviations, method names, or dataset names when relevant.
-Return ONLY a JSON array of strings, e.g. ["query 1", "query 2"].
+Also provide the same {n_queries} queries written in English and in Indonesian
+(keep technical terms natural; do not translate them blindly).
+Return ONLY a JSON object with this shape:
+{"queries": ["query 1", "query 2"], "en": ["query 1 en"], "id": ["query 1 id"]}
 Do not explain, do not add markdown.
 
 Question: {question}

@@ -85,6 +85,9 @@ fn normalize_entry(entry: &XmlNode) -> Paper {
         is_preprint: true,
         abstract_only: false,
         file_hash: None,
+        pdf_rel_path: None,
+        language: None,
+        similarity: None,
     }
 }
 
@@ -102,8 +105,8 @@ pub fn parse_feed(xml_text: &str) -> Result<Vec<Paper>, AppError> {
         .collect())
 }
 
-/// arXiv API client: one request every 3 seconds, sequential use, timeout,
-/// bounded retries, and base URL override.
+/// arXiv API client: one request every 3 seconds, sequential use (at most one
+/// in-flight request), timeout, bounded retries, and base URL override.
 #[derive(Clone)]
 pub struct ArxivClient {
     http: reqwest::Client,
@@ -125,7 +128,7 @@ impl ArxivClient {
         Ok(Self {
             http,
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            rate_limiter: Arc::new(RateLimiter::new(DEFAULT_MIN_INTERVAL)),
+            rate_limiter: Arc::new(RateLimiter::sequential(DEFAULT_MIN_INTERVAL)),
             retry_delay: DEFAULT_RETRY_DELAY,
         })
     }
@@ -136,7 +139,7 @@ impl ArxivClient {
     }
 
     pub fn with_min_interval(mut self, interval: Duration) -> Self {
-        self.rate_limiter = Arc::new(RateLimiter::new(interval));
+        self.rate_limiter = Arc::new(RateLimiter::sequential(interval));
         self
     }
 
@@ -228,7 +231,7 @@ mod tests {
             .and(query_param("sortBy", "relevance"))
             .and(header(
                 "user-agent",
-                "CiteSeek/1.0 (+https://github.com/gibrandevlab/CITESEEK; gibrandevlab)",
+                crate::source_http::USER_AGENT,
             ))
             .respond_with(ResponseTemplate::new(200).set_body_string(FEED))
             .mount(&server)

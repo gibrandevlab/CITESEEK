@@ -23,6 +23,7 @@ pub struct Config {
     pub europe_pmc_base_url: String,
     pub doaj_base_url: String,
     pub data_dir: String,
+    pub workspace_root: String,
     pub python_bin: String,
     pub bind_addr: String,
 }
@@ -69,7 +70,23 @@ impl Config {
             pubmed_base_url: get("PUBMED_BASE_URL", "https://eutils.ncbi.nlm.nih.gov"),
             europe_pmc_base_url: get("EUROPE_PMC_BASE_URL", "https://www.ebi.ac.uk"),
             doaj_base_url: get("DOAJ_BASE_URL", "https://doaj.org"),
-            data_dir: get("DATA_DIR", "data"),
+            data_dir: lookup("DATA_DIR")
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| {
+                    crate::paths::default_data_dir()
+                        .unwrap_or_else(|_| std::path::PathBuf::from("data"))
+                        .to_string_lossy()
+                        .to_string()
+                }),
+            workspace_root: lookup("CITESEEK_WORKSPACE_ROOT")
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| {
+                    crate::workspace::default_workspace_root()
+                        .to_string_lossy()
+                        .to_string()
+                }),
             python_bin: get("PYTHON_BIN", "python3"),
             bind_addr: get("BIND_ADDR", "127.0.0.1:8787"),
         }
@@ -136,7 +153,12 @@ mod tests {
         let config = Config::from_lookup(|_| None);
         assert_eq!(config.bind_addr, "127.0.0.1:8787");
         assert_eq!(config.embed_model, "bge-m3");
-        assert_eq!(config.data_dir, "data");
+        assert_eq!(
+            config.data_dir,
+            crate::paths::default_data_dir()
+                .unwrap()
+                .to_string_lossy()
+        );
         assert_eq!(config.python_bin, "python3");
         assert_eq!(config.openalex_base_url, "https://api.openalex.org");
     }

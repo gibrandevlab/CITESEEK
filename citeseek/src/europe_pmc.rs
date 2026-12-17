@@ -130,6 +130,9 @@ fn normalize_item(item: EuropePmcItem) -> Paper {
         is_preprint: false,
         abstract_only: false,
         file_hash: None,
+        pdf_rel_path: None,
+        language: None,
+        similarity: None,
     }
 }
 
@@ -218,7 +221,7 @@ mod tests {
             .and(query_param("resultType", "core"))
             .and(header(
                 "user-agent",
-                "CiteSeek/1.0 (+https://github.com/gibrandevlab/CITESEEK; gibrandevlab)",
+                crate::source_http::USER_AGENT,
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "hitCount": 2,

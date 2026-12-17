@@ -14,6 +14,7 @@ use crate::embeddings::EmbeddingClient;
 use crate::errors::AppError;
 use crate::models::Paper;
 use crate::store::{self, NewChunk};
+use crate::workspace;
 
 pub const MAX_PDF_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_CHUNK_WORDS: usize = 600;
@@ -24,6 +25,82 @@ const CONVERT_TIMEOUT: Duration = Duration::from_secs(300);
 pub struct PageChunk {
     pub page: i32,
     pub markdown: String,
+}
+
+/// Normalize one page's extracted Markdown: trim trailing whitespace per line
+/// and collapse runs of blank lines while keeping paragraph breaks.
+pub fn clean_page_markdown(text: &str) -> String {
+    let mut output = String::new();
+    let mut blank_lines = 0usize;
+    for line in text.lines() {
+        let trimmed = line.trim_end();
+        if trimmed.trim().is_empty() {
+            blank_lines += 1;
+            if blank_lines > 1 {
+                continue;
+            }
+        } else {
+            blank_lines = 0;
+        }
+        output.push_str(trimmed);
+        output.push('\n');
+    }
+    output.trim().to_string()
+}
+
+/// Render pages into one clean Markdown document with explicit
+/// `<!-- page: N -->` markers before each page.
+pub fn markdown_document(pages: &[PageChunk]) -> String {
+    let mut output = String::new();
+    for page in pages {
+        let body = clean_page_markdown(&page.markdown);
+        if body.is_empty() {
+            continue;
+        }
+        output.push_str(&format!("<!-- page: {} -->\n{}\n\n", page.page, body));
+    }
+    output.trim_end().to_string()
+}
+
+fn parse_page_marker(line: &str) -> Option<i32> {
+    let inner = line
+        .trim()
+        .strip_prefix("<!-- page:")?
+        .strip_suffix("-->")?
+        .trim();
+    inner.parse::<i32>().ok()
+}
+
+/// Split a Markdown document produced by [`markdown_document`] back into
+/// pages. Text before the first marker is treated as page 1 when present.
+pub fn split_markdown_pages(markdown: &str) -> Vec<PageChunk> {
+    let mut pages = Vec::new();
+    let mut current_page = 1i32;
+    let mut current_text = String::new();
+    let mut has_marker = false;
+    for line in markdown.lines() {
+        if let Some(page) = parse_page_marker(line) {
+            if !current_text.trim().is_empty() || has_marker {
+                pages.push(PageChunk {
+                    page: current_page,
+                    markdown: current_text.trim().to_string(),
+                });
+            }
+            current_text.clear();
+            current_page = page;
+            has_marker = true;
+        } else {
+            current_text.push_str(line);
+            current_text.push('\n');
+        }
+    }
+    if !current_text.trim().is_empty() || has_marker {
+        pages.push(PageChunk {
+            page: current_page,
+            markdown: current_text.trim().to_string(),
+        });
+    }
+    pages
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +192,12 @@ pub fn chunk_pages(pages: &[PageChunk]) -> Vec<ChunkDraft> {
     chunks
 }
 
+/// Split a Markdown document with page markers into page chunks, preserving
+/// each page's number and never letting a chunk cross a page boundary.
+pub fn chunk_markdown(markdown: &str) -> Vec<ChunkDraft> {
+    chunk_pages(&split_markdown_pages(markdown))
+}
+
 fn drafts_to_new_chunks(drafts: &[ChunkDraft]) -> Vec<NewChunk> {
     drafts
         .iter()
@@ -127,11 +210,9 @@ fn drafts_to_new_chunks(drafts: &[ChunkDraft]) -> Vec<NewChunk> {
         .collect()
 }
 
-/// Download a PDF stream into `DATA_DIR/pdfs/<sha256>.pdf`, enforcing the
-/// 50 MB limit and `%PDF` signature check.
-pub async fn download_pdf(
+async fn download_pdf_temp(
     http: &reqwest::Client,
-    data_dir: &Path,
+    pdf_dir: &Path,
     url: &str,
 ) -> Result<(PathBuf, String), AppError> {
     let parsed = reqwest::Url::parse(url)
@@ -141,7 +222,6 @@ pub async fn download_pdf(
             "URL PDF harus http atau https: {url}"
         )));
     }
-    let pdf_dir = data_dir.join("pdfs");
     tokio::fs::create_dir_all(&pdf_dir).await?;
     let temp_path = pdf_dir.join(format!("download-{}.part", Uuid::new_v4()));
 
@@ -197,6 +277,58 @@ pub async fn download_pdf(
     }
 
     let hash = sha256_file(&temp_path).await?;
+    Ok((temp_path, hash))
+}
+
+async fn choose_named_pdf_path(
+    dir: &Path,
+    file_name: &str,
+    hash: &str,
+) -> Result<PathBuf, AppError> {
+    let desired = dir.join(file_name);
+    if !tokio::fs::try_exists(&desired).await? {
+        return Ok(desired);
+    }
+    if sha256_file(&desired).await.ok().as_deref() == Some(hash) {
+        return Ok(desired);
+    }
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("paper");
+    Ok(dir.join(format!("{stem}-{}.pdf", &hash[..8])))
+}
+
+/// Download a PDF stream to a metadata-based filename inside `dir`, enforcing
+/// the 50 MB limit and `%PDF` signature check. Existing files are never
+/// overwritten when their content differs.
+pub async fn download_pdf_named(
+    http: &reqwest::Client,
+    dir: &Path,
+    file_name: &str,
+    url: &str,
+) -> Result<(PathBuf, String), AppError> {
+    let (temp_path, hash) = download_pdf_temp(http, dir, url).await?;
+    let final_path = choose_named_pdf_path(dir, file_name, &hash).await?;
+    if tokio::fs::try_exists(&final_path).await? {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+    } else if let Err(err) = tokio::fs::rename(&temp_path, &final_path).await {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(AppError::Io(err));
+    }
+    Ok((final_path, hash))
+}
+
+/// Download a PDF stream into `DATA_DIR/pdfs/<sha256>.pdf`, enforcing the
+/// 50 MB limit and `%PDF` signature check.
+#[allow(dead_code)] // Legacy path, still used by tests/older installs.
+pub async fn download_pdf(
+    http: &reqwest::Client,
+    data_dir: &Path,
+    url: &str,
+) -> Result<(PathBuf, String), AppError> {
+    let pdf_dir = data_dir.join("pdfs");
+    let (temp_path, hash) = download_pdf_temp(http, &pdf_dir, url).await?;
     let final_path = pdf_dir.join(format!("{hash}.pdf"));
     if final_path.exists() {
         let _ = tokio::fs::remove_file(&temp_path).await;
@@ -219,14 +351,7 @@ pub struct PdfConverter {
 
 impl PdfConverter {
     pub fn new(python_bin: impl Into<String>) -> Self {
-        let manifest_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("scripts")
-            .join("pdf_to_md.py");
-        let script_path = if manifest_script.exists() {
-            manifest_script
-        } else {
-            PathBuf::from("scripts/pdf_to_md.py")
-        };
+        let script_path = crate::paths::resolve_pdf_script();
         Self {
             python_bin: python_bin.into(),
             script_path,
@@ -335,8 +460,9 @@ async fn vectors_for_chunks(
     embed: &EmbeddingClient,
     file_hash: &str,
     chunks: &[NewChunk],
-) -> Result<Vec<Vec<f32>>, AppError> {
-    let stored = store::load_file_vectors(pool, file_hash, embed.model()).await?;
+    model: &str,
+) -> Result<(Vec<Vec<f32>>, String), AppError> {
+    let stored = store::load_file_vectors(pool, file_hash, model).await?;
     let mut by_index: HashMap<i64, Vec<f32>> = HashMap::new();
     for (index, vector) in stored {
         by_index.entry(index).or_insert(vector);
@@ -346,13 +472,17 @@ async fn vectors_for_chunks(
             .iter()
             .all(|chunk| by_index.contains_key(&chunk.chunk_index))
     {
-        return Ok(chunks
-            .iter()
-            .filter_map(|chunk| by_index.get(&chunk.chunk_index).cloned())
-            .collect());
+        return Ok((
+            chunks
+                .iter()
+                .filter_map(|chunk| by_index.get(&chunk.chunk_index).cloned())
+                .collect(),
+            model.to_string(),
+        ));
     }
     let texts: Vec<String> = chunks.iter().map(|chunk| chunk.text.clone()).collect();
-    embed.embed(&texts).await
+    let output = embed.embed_passages_with_model(&texts).await?;
+    Ok((output.vectors, output.model))
 }
 
 /// Persist an uploaded PDF under `DATA_DIR/pdfs/<sha256>.pdf` after checking
@@ -382,6 +512,31 @@ pub async fn save_pdf_bytes(
     Ok((final_path, hash))
 }
 
+/// Save uploaded PDF bytes to a metadata-based filename inside `dir`.
+pub async fn save_pdf_bytes_named(
+    dir: &Path,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<(PathBuf, String), AppError> {
+    if bytes.len() as u64 > MAX_PDF_BYTES {
+        return Err(AppError::BadRequest(
+            "PDF melebihi batas 50 MB".to_string(),
+        ));
+    }
+    if !is_pdf_header(bytes) {
+        return Err(AppError::BadRequest(
+            "isi yang diunggah bukan file PDF".to_string(),
+        ));
+    }
+    tokio::fs::create_dir_all(dir).await?;
+    let hash = sha256_hex(bytes);
+    let final_path = choose_named_pdf_path(dir, file_name, &hash).await?;
+    if !tokio::fs::try_exists(&final_path).await? {
+        tokio::fs::write(&final_path, bytes).await?;
+    }
+    Ok((final_path, hash))
+}
+
 async fn ingest_stored_pdf(
     pool: &SqlitePool,
     embed: &EmbeddingClient,
@@ -394,8 +549,9 @@ async fn ingest_stored_pdf(
         .id
         .clone()
         .ok_or_else(|| AppError::BadRequest("paper tanpa id".to_string()))?;
+    let current_model = embed.resolve_model().await?;
     if paper.file_hash.as_deref() == Some(hash.as_str())
-        && store::paper_ingested(pool, &paper_id, embed.model()).await?
+        && store::paper_ingested(pool, &paper_id, &current_model).await?
     {
         return Ok(IngestResult {
             file_hash: hash,
@@ -405,14 +561,15 @@ async fn ingest_stored_pdf(
     }
     let pages = converter.convert(path).await?;
     ensure_not_scanned(&pages)?;
-    let drafts = chunk_pages(&pages);
+    let markdown = markdown_document(&pages);
+    let drafts = chunk_markdown(&markdown);
     if drafts.is_empty() {
         return Err(AppError::BadRequest(
             "tidak ada teks yang dapat dipecah menjadi chunk".to_string(),
         ));
     }
     let chunks = drafts_to_new_chunks(&drafts);
-    let vectors = vectors_for_chunks(pool, embed, &hash, &chunks).await?;
+    let (vectors, used_model) = vectors_for_chunks(pool, embed, &hash, &chunks, &current_model).await?;
     if vectors.len() != chunks.len() {
         return Err(AppError::InvalidResponse(format!(
             "jumlah vektor {} tidak cocok dengan jumlah chunk {}",
@@ -422,7 +579,7 @@ async fn ingest_stored_pdf(
     }
     paper.file_hash = Some(hash.clone());
     paper.abstract_only = false;
-    store::save_paper_chunks(pool, paper, &hash, embed.model(), &chunks, &vectors).await?;
+    store::save_paper_chunks(pool, paper, &hash, &used_model, &chunks, &vectors).await?;
     Ok(IngestResult {
         file_hash: hash,
         chunk_count: chunks.len(),
@@ -431,6 +588,7 @@ async fn ingest_stored_pdf(
 }
 
 /// Ingest a PDF URL for `paper`: download, convert, chunk, embed, persist.
+#[allow(dead_code)] // Legacy DATA_DIR/pdfs path.
 pub async fn ingest_pdf_url(
     http: &reqwest::Client,
     data_dir: &Path,
@@ -441,6 +599,26 @@ pub async fn ingest_pdf_url(
     url: &str,
 ) -> Result<IngestResult, AppError> {
     let (path, hash) = download_pdf(http, data_dir, url).await?;
+    ingest_stored_pdf(pool, embed, converter, paper, &path, hash).await
+}
+
+/// Ingest a PDF URL into the workspace collection folder and record its
+/// relative path on the paper.
+#[allow(clippy::too_many_arguments)]
+pub async fn ingest_pdf_url_into_workspace(
+    http: &reqwest::Client,
+    workspace_root: &Path,
+    collection_name: &str,
+    pool: &SqlitePool,
+    embed: &EmbeddingClient,
+    converter: &PdfConverter,
+    paper: &mut Paper,
+    url: &str,
+) -> Result<IngestResult, AppError> {
+    let dir = workspace::ensure_collection_dir(workspace_root, collection_name).await?;
+    let file_name = workspace::document_filename(paper.year, &paper.authors, &paper.title);
+    let (path, hash) = download_pdf_named(http, &dir, &file_name, url).await?;
+    paper.pdf_rel_path = Some(workspace::relative_path(workspace_root, &path)?);
     ingest_stored_pdf(pool, embed, converter, paper, &path, hash).await
 }
 
@@ -456,6 +634,24 @@ pub async fn ingest_pdf_bytes(
     bytes: &[u8],
 ) -> Result<IngestResult, AppError> {
     let (path, hash) = save_pdf_bytes(data_dir, bytes).await?;
+    ingest_stored_pdf(pool, embed, converter, paper, &path, hash).await
+}
+
+/// Ingest user-uploaded PDF bytes into the workspace collection folder.
+#[allow(clippy::too_many_arguments)]
+pub async fn ingest_pdf_bytes_into_workspace(
+    workspace_root: &Path,
+    collection_name: &str,
+    pool: &SqlitePool,
+    embed: &EmbeddingClient,
+    converter: &PdfConverter,
+    paper: &mut Paper,
+    bytes: &[u8],
+) -> Result<IngestResult, AppError> {
+    let dir = workspace::ensure_collection_dir(workspace_root, collection_name).await?;
+    let file_name = workspace::document_filename(paper.year, &paper.authors, &paper.title);
+    let (path, hash) = save_pdf_bytes_named(&dir, &file_name, bytes).await?;
+    paper.pdf_rel_path = Some(workspace::relative_path(workspace_root, &path)?);
     ingest_stored_pdf(pool, embed, converter, paper, &path, hash).await
 }
 
@@ -489,8 +685,9 @@ pub async fn ingest_abstract(
         (false, false) => format!("{title}\n\n{abstract_text}"),
     };
     let hash = sha256_hex(text.as_bytes());
+    let current_model = embed.resolve_model().await?;
     if paper.file_hash.as_deref() == Some(hash.as_str())
-        && store::paper_ingested(pool, &paper_id, embed.model()).await?
+        && store::paper_ingested(pool, &paper_id, &current_model).await?
     {
         return Ok(IngestResult {
             file_hash: hash,
@@ -504,10 +701,10 @@ pub async fn ingest_abstract(
         text,
         is_abstract: true,
     }];
-    let vectors = vectors_for_chunks(pool, embed, &hash, &chunks).await?;
+    let (vectors, used_model) = vectors_for_chunks(pool, embed, &hash, &chunks, &current_model).await?;
     paper.file_hash = Some(hash.clone());
     paper.abstract_only = true;
-    store::save_paper_chunks(pool, paper, &hash, embed.model(), &chunks, &vectors).await?;
+    store::save_paper_chunks(pool, paper, &hash, &used_model, &chunks, &vectors).await?;
     Ok(IngestResult {
         file_hash: hash,
         chunk_count: 1,
@@ -578,6 +775,42 @@ mod tests {
     }
 
     #[test]
+    fn markdown_document_has_page_markers_and_chunks_keep_page_numbers() {
+        let pages = vec![
+            PageChunk {
+                page: 1,
+                markdown: "  # Judul  \n\n\n\nParagraf satu.   ".to_string(),
+            },
+            PageChunk {
+                page: 2,
+                markdown: "Paragraf dua.\n\n### Subjudul".to_string(),
+            },
+        ];
+        let markdown = markdown_document(&pages);
+        assert!(markdown.contains("<!-- page: 1 -->"));
+        assert!(markdown.contains("<!-- page: 2 -->"));
+        assert!(!markdown.contains("   \n"));
+        let round_trip = split_markdown_pages(&markdown);
+        assert_eq!(round_trip.len(), 2);
+        assert_eq!(round_trip[0].page, 1);
+        assert_eq!(round_trip[1].page, 2);
+        assert!(round_trip[0].markdown.contains("# Judul"));
+        assert!(round_trip[1].markdown.contains("### Subjudul"));
+        let drafts = chunk_markdown(&markdown);
+        assert_eq!(drafts.len(), 2);
+        assert_eq!(drafts[0].page, Some(1));
+        assert_eq!(drafts[1].page, Some(2));
+        assert!(!drafts[0].text.contains("<!-- page"));
+    }
+
+    #[test]
+    fn empty_markdown_produces_no_chunks() {
+        assert!(markdown_document(&[]).is_empty());
+        assert!(chunk_markdown("").is_empty());
+        assert!(chunk_markdown("<!-- page: 1 -->\n\n").is_empty());
+    }
+
+    #[test]
     fn scanned_pdf_is_rejected_clearly() {
         let pages = vec![PageChunk {
             page: 1,
@@ -586,6 +819,38 @@ mod tests {
         let err = ensure_not_scanned(&pages).unwrap_err().to_string();
         assert!(err.contains("pindai"));
         assert!(err.contains("OCR"));
+    }
+
+    #[tokio::test]
+    async fn empty_pdf_ingestion_fails_with_clear_status_without_embedding() {
+        let Some(pool) = crate::db::test_pool().await.ok() else {
+            return;
+        };
+        let embed = EmbeddingClient::with_api_keys(
+            "http://127.0.0.1:1/v1",
+            vec!["test-key".to_string()],
+            "test-model",
+        )
+        .unwrap();
+        let converter = PdfConverter::mock(vec![PageChunk {
+            page: 1,
+            markdown: " \n ".to_string(),
+        }]);
+        let mut paper = Paper {
+            id: Some(format!("empty-{}", Uuid::new_v4())),
+            title: "PDF kosong".to_string(),
+            ..Paper::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kosong.pdf");
+        tokio::fs::write(&path, b"%PDF-1.7\n").await.unwrap();
+        let err = ingest_stored_pdf(&pool, &embed, &converter, &mut paper, &path, "hash".to_string())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("pindai"));
+        assert!(err.contains("OCR"));
+        pool.close().await;
     }
 
     #[tokio::test]

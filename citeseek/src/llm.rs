@@ -15,9 +15,9 @@ use crate::config::Config;
 use crate::errors::AppError;
 use crate::models::Paper;
 use crate::prompts::{fill_paper_select_prompt, fill_query_expansion_prompt};
+use crate::provider_options;
 
 const MAX_LLM_CONCURRENCY: usize = 3;
-const LLM_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_ABSTRACT_CHARS: usize = 1200;
 
 #[derive(Debug, Clone, Serialize)]
@@ -49,11 +49,50 @@ impl ChatMessage {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct QueryExpansion {
+    pub queries: Vec<String>,
+    pub english: Vec<String>,
+    pub indonesian: Vec<String>,
+}
+
+fn clean_query_list(value: Option<&Value>, limit: usize) -> Vec<String> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |raw: &str| {
+        let cleaned = raw.trim();
+        if !cleaned.is_empty() && !out.iter().any(|existing| existing == cleaned) {
+            out.push(cleaned.to_string());
+        }
+    };
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                if let Some(text) = item.as_str() {
+                    push(text);
+                }
+            }
+        }
+        Value::String(text) => push(text),
+        _ => {}
+    }
+    out.truncate(limit);
+    out
+}
+
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
     messages: &'a [ChatMessage],
-    temperature: u8,
+    /// Sent by default as 0 (or the configured override); omitted when the
+    /// provider sets `send_temperature: false`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f64>,
+    /// Only sent when the user configured `max_output_tokens` on the provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -109,7 +148,7 @@ impl LlmClient {
         model: impl Into<String>,
     ) -> Result<Self, AppError> {
         let http = reqwest::Client::builder()
-            .timeout(LLM_TIMEOUT)
+            .timeout(Duration::from_secs(provider_options::DEFAULT_LLM_TIMEOUT_SECS))
             .user_agent(crate::source_http::USER_AGENT)
             .build()
             .map_err(|err| AppError::Internal(format!("gagal membuat HTTP client: {err}")))?;
@@ -152,16 +191,27 @@ impl LlmClient {
         let candidates = self.request_candidates().await?;
         let mut last_error = "tidak ada provider LLM yang aktif".to_string();
         for candidate in candidates {
+            let options =
+                provider_options::llm_options_from_json(candidate.options_json.as_deref());
             let request = ChatRequest {
                 model: &candidate.model_name,
                 messages,
-                temperature: 0,
+                temperature: options.send_temperature.then(|| {
+                    options
+                        .temperature
+                        .unwrap_or(provider_options::DEFAULT_TEMPERATURE)
+                }),
+                max_tokens: options.max_output_tokens,
             };
             let url = format!(
                 "{}/chat/completions",
                 candidate.base_url.trim_end_matches('/')
             );
-            let mut builder = self.http.post(&url).json(&request);
+            let mut builder = self
+                .http
+                .post(&url)
+                .timeout(Duration::from_secs(options.timeout_secs))
+                .json(&request);
             if !candidate.api_key.is_empty() {
                 builder = builder.bearer_auth(&candidate.api_key);
             }
@@ -232,10 +282,12 @@ impl LlmClient {
             .into_iter()
             .map(|api_key| crate::ai::ProviderCredential {
                 key_id: None,
+                provider_id: 0,
                 provider_name: "fallback .env".to_string(),
                 base_url: self.base_url.clone(),
                 model_name: self.model.clone(),
                 api_key,
+                options_json: None,
             })
             .collect())
     }
@@ -255,34 +307,50 @@ impl LlmClient {
         parse_json_value(&repaired)
     }
 
-    /// Expand a question into 3-5 search queries, requesting JSON.
+    /// Expand a question into 3-5 search queries plus English/Indonesian
+    /// variants, all in one LLM call.
     pub async fn expand_queries(
         &self,
         question: &str,
         n_queries: usize,
-    ) -> Result<Vec<String>, AppError> {
+    ) -> Result<QueryExpansion, AppError> {
         let n_queries = n_queries.clamp(3, 5);
         let messages = vec![ChatMessage::user(fill_query_expansion_prompt(
             n_queries, question,
         ))];
         let value = self.chat_json_with_repair(&messages).await?;
-        let array = value.as_array().ok_or_else(|| {
-            AppError::InvalidResponse("query expansion bukan array JSON".to_string())
-        })?;
-        let mut queries: Vec<String> = array
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|query| !query.is_empty())
-            .map(str::to_string)
-            .collect();
-        queries.truncate(n_queries);
-        if queries.is_empty() {
+        let expansion = if value.is_array() {
+            QueryExpansion {
+                queries: clean_query_list(Some(&value), n_queries),
+                english: Vec::new(),
+                indonesian: Vec::new(),
+            }
+        } else if value.is_object() {
+            QueryExpansion {
+                queries: clean_query_list(value.get("queries"), n_queries),
+                english: clean_query_list(
+                    value.get("en").or_else(|| value.get("english")),
+                    n_queries,
+                ),
+                indonesian: clean_query_list(
+                    value.get("id").or_else(|| value.get("indonesian")),
+                    n_queries,
+                ),
+            }
+        } else {
+            return Err(AppError::InvalidResponse(
+                "query expansion bukan array atau objek JSON".to_string(),
+            ));
+        };
+        if expansion.queries.is_empty()
+            && expansion.english.is_empty()
+            && expansion.indonesian.is_empty()
+        {
             return Err(AppError::InvalidResponse(
                 "query expansion tidak berisi query".to_string(),
             ));
         }
-        Ok(queries)
+        Ok(expansion)
     }
 
     /// Rerank candidate papers with PAPER_SELECT_PROMPT, keeping at most
@@ -480,17 +548,24 @@ mod tests {
             .await;
 
         let client = LlmClient::new(server.uri(), "test-key", "test-model").expect("client");
-        let queries = client
+        let expansion = client
             .expand_queries("Does caffeine help?", 4)
             .await
             .expect("expands");
-        assert_eq!(queries, vec!["q1", "q2", "q3", "q4"]);
+        assert_eq!(
+            expansion.queries,
+            vec!["q1", "q2", "q3", "q4"]
+        );
+        assert!(expansion.english.is_empty());
+        assert!(expansion.indonesian.is_empty());
 
         let requests = server.received_requests().await.expect("requests");
         assert_eq!(requests.len(), 1);
         let body: Value = serde_json::from_slice(&requests[0].body).expect("request JSON");
         assert_eq!(body["model"], "test-model");
-        assert_eq!(body["temperature"], 0);
+        // temperature default 0 is sent; max_tokens stays omitted unless overridden
+        assert_eq!(body["temperature"], 0.0);
+        assert!(body.get("max_tokens").is_none());
         let prompt = body["messages"][0]["content"].as_str().expect("prompt");
         assert!(prompt.contains("Question: Does caffeine help?"));
         assert!(prompt.contains("4 diverse search queries"));
@@ -515,11 +590,11 @@ mod tests {
             .await;
 
         let client = LlmClient::new(server.uri(), "", "test-model").expect("client");
-        let queries = client
+        let expansion = client
             .expand_queries("question", 3)
             .await
             .expect("repair succeeds");
-        assert_eq!(queries, vec!["alpha", "beta", "gamma"]);
+        assert_eq!(expansion.queries, vec!["alpha", "beta", "gamma"]);
 
         let requests = server.received_requests().await.expect("requests");
         assert_eq!(requests.len(), 2);
@@ -527,6 +602,28 @@ mod tests {
         let messages = second["messages"].as_array().expect("messages");
         assert_eq!(messages.len(), 3);
         assert_eq!(messages[2]["role"], "user");
+    }
+
+    #[tokio::test]
+    async fn expand_queries_parses_bilingual_variants_in_one_call() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(completion(
+                r#"{"queries":["kafein memori"],"en":["caffeine memory"],"id":["kafein memori"]}"#,
+            )))
+            .mount(&server)
+            .await;
+        let client = LlmClient::new(server.uri(), "", "test-model").expect("client");
+        let expansion = client
+            .expand_queries("Apakah kafein meningkatkan memori?", 4)
+            .await
+            .expect("expands");
+        assert_eq!(expansion.queries, vec!["kafein memori"]);
+        assert_eq!(expansion.english, vec!["caffeine memory"]);
+        assert_eq!(expansion.indonesian, vec!["kafein memori"]);
+        let requests = server.received_requests().await.expect("requests");
+        assert_eq!(requests.len(), 1);
     }
 
     #[tokio::test]
@@ -651,5 +748,70 @@ mod tests {
                 Some("Bearer key-one")
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn chat_sends_provider_temperature_and_max_tokens_only_when_set() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(completion("ok")))
+            .mount(&server)
+            .await;
+        let pool = crate::db::test_pool().await.unwrap();
+        sqlx::query(
+            "INSERT INTO ai_providers \
+             (role, provider_name, base_url, model_name, is_enabled, options_json) \
+             VALUES ('llm', 'L', ?, 'm', 1, ?)",
+        )
+        .bind(server.uri())
+        .bind(r#"{"temperature":0.3,"max_output_tokens":64}"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let client = LlmClient::with_api_keys(server.uri(), vec![], "fallback")
+            .unwrap()
+            .with_db_pool(pool.clone());
+        client
+            .chat(&[ChatMessage::user("hi")])
+            .await
+            .expect("call succeeds");
+        let requests = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body["temperature"], 0.3);
+        assert_eq!(body["max_tokens"], 64);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn chat_omits_temperature_when_send_temperature_is_false() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(completion("ok")))
+            .mount(&server)
+            .await;
+        let pool = crate::db::test_pool().await.unwrap();
+        sqlx::query(
+            "INSERT INTO ai_providers \
+             (role, provider_name, base_url, model_name, is_enabled, options_json) \
+             VALUES ('llm', 'L', ?, 'm', 1, ?)",
+        )
+        .bind(server.uri())
+        .bind(r#"{"send_temperature":false}"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let client = LlmClient::with_api_keys(server.uri(), vec![], "fallback")
+            .unwrap()
+            .with_db_pool(pool.clone());
+        client
+            .chat(&[ChatMessage::user("hi")])
+            .await
+            .expect("call succeeds");
+        let requests = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert!(body.get("temperature").is_none());
+        pool.close().await;
     }
 }

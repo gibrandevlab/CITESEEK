@@ -128,6 +128,9 @@ async fn mocked_end_to_end_search_save_upload_chat_and_quote() {
         "EUROPE_PMC_BASE_URL" => Some(server.uri()),
         "DOAJ_BASE_URL" => Some(server.uri()),
         "DATA_DIR" => Some(data_dir.clone()),
+        "CITESEEK_WORKSPACE_ROOT" => Some(
+            dir.path().join("workspace").to_string_lossy().to_string(),
+        ),
         _ => None,
     });
     let mut state = AppState::from_config(config, pool.clone()).unwrap();

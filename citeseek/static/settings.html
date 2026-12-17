@@ -305,6 +305,11 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
 .provider-head, .provider-actions, .key-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .provider-head { justify-content: space-between; }
 .provider-actions { margin-top: 12px; }
+.advanced { margin-top: 12px; border-top: 1px solid var(--border, #e5e7eb); padding-top: 10px; }
+.advanced > summary { cursor: pointer; font-weight: 600; }
+.advanced-field { display: grid; gap: 2px; margin-top: 8px; }
+.advanced-field small { font-size: 0.8rem; }
+.advanced-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .key-row { justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--line); margin-top: 8px; }
 .key-row label { display: flex; align-items: center; gap: 8px; font-size: 0.88rem; }
 
@@ -382,10 +387,23 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
       <p>Tambahkan minimal satu provider aktif pada tab <b>Model LLM</b> dan <b>Model Embedding</b>. Untuk Ollama lokal, API Key boleh dikosongkan.</p>
     </aside>
 
+    <section class="surface-box" aria-label="Folder workspace">
+      <div>
+        <strong>Folder workspace</strong>
+        <p class="muted" style="margin: 2px 0 0;">Lokasi folder PDF koleksi. Database CiteSeek tetap berada di <code>DATA_DIR</code>.</p>
+      </div>
+      <div class="row" style="width: 100%;">
+        <input id="workspace-root" type="text" aria-label="Path folder workspace" style="flex: 1; min-width: 220px;">
+        <button id="save-workspace" class="secondary" type="button">Simpan</button>
+      </div>
+      <p id="workspace-status" class="muted" role="status" style="width: 100%; margin: 0;"></p>
+    </section>
+
     <div class="tabs" role="tablist" aria-label="Jenis model">
       <button type="button" role="tab" id="llm-tab" aria-selected="true" data-role="llm">Model LLM (Analisis &amp; Sitasi)</button>
       <button type="button" role="tab" id="embedding-tab" aria-selected="false" data-role="embedding">Model Embedding (Pencarian)</button>
     </div>
+    <p class="muted">Pencarian lintas bahasa (EN + ID) membutuhkan model embedding multibahasa; pilih model yang didukung provider Anda.</p>
 
     <section>
       <h2 id="form-title">Tambah provider LLM</h2>
@@ -572,6 +590,8 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
         card.append(row);
       }
 
+      card.append(renderAdvanced(provider));
+
       const actions = document.createElement("div");
       actions.className = "provider-actions";
       actions.append(button("Tambah API Key", async () => {
@@ -620,6 +640,120 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
       return card;
     }
 
+    const advancedFields = {
+      embedding: [
+        { name: "batch_size", label: "Ukuran batch", type: "number", help: "Jumlah teks per permintaan embedding." },
+        { name: "concurrency", label: "Konkurensi", type: "number", help: "Batas permintaan embedding yang berjalan bersamaan." },
+        { name: "timeout_secs", label: "Timeout (detik)", type: "number", help: "Batas waktu tiap permintaan embedding." },
+        { name: "query_prefix", label: "Prefix query", type: "text", help: "Prefix untuk vektor query; prefix berbeda membuat vektor tidak kompatibel sehingga perlu embedding ulang." },
+        { name: "passage_prefix", label: "Prefix passage", type: "text", help: "Prefix untuk vektor dokumen; prefix berbeda membuat vektor tidak kompatibel sehingga perlu embedding ulang." }
+      ],
+      llm: [
+        { name: "chat_top_k", label: "Top-K chat", type: "number", help: "Jumlah chunk teratas yang diambil untuk chat." },
+        { name: "context_token_budget", label: "Anggaran token konteks", type: "number", help: "Perkiraan batas token konteks chunk untuk chat (4 karakter = 1 token)." },
+        { name: "max_output_tokens", label: "Token output maksimum", type: "number", help: "Batas token jawaban; kosong = tidak dikirim ke provider." },
+        { name: "temperature", label: "Temperature", type: "number", step: "0.1", placeholder: "0", help: "Kreativitas jawaban (0-2); kosong = 0." },
+        { name: "send_temperature", label: "Kirim parameter temperature", type: "checkbox", help: "Matikan jika model menolak parameter ini." },
+        { name: "timeout_secs", label: "Timeout (detik)", type: "number", help: "Batas waktu tiap permintaan LLM." }
+      ]
+    };
+
+    function renderAdvanced(provider) {
+      const role = provider.role === "embedding" ? "embedding" : "llm";
+      const options = provider.options || { defaults: {}, effective: {}, overridden: [] };
+      const effective = options.effective || {};
+      const defaults = options.defaults || {};
+      const overridden = new Set(options.overridden || []);
+
+      const details = document.createElement("details");
+      details.className = "advanced";
+      const summary = document.createElement("summary");
+      summary.textContent = "Pengaturan lanjutan";
+      details.append(summary);
+
+      const inputs = {};
+      for (const field of advancedFields[role]) {
+        const wrapper = document.createElement("label");
+        wrapper.className = "advanced-field";
+        const caption = document.createElement("span");
+        caption.textContent = field.label;
+        const input = document.createElement("input");
+        input.type = field.type;
+        if (field.step) input.step = field.step;
+        if (field.type === "checkbox") {
+          input.checked = overridden.has(field.name)
+            ? effective[field.name] !== false
+            : defaults[field.name] !== false;
+        } else {
+          const defaultValue = defaults[field.name];
+          input.placeholder = field.placeholder
+            || (defaultValue === null || defaultValue === undefined ? "default provider" : String(defaultValue));
+          if (overridden.has(field.name)) {
+            const value = effective[field.name];
+            input.value = value === null || value === undefined ? "" : String(value);
+          }
+        }
+        const help = document.createElement("small");
+        help.className = "muted";
+        help.textContent = field.help;
+        wrapper.append(caption, input, help);
+        details.append(wrapper);
+        inputs[field.name] = { input, field };
+      }
+
+      if (role === "embedding") {
+        const dimension = document.createElement("p");
+        dimension.className = "muted";
+        dimension.style.margin = "8px 0 0";
+        dimension.textContent = provider.dimension
+          ? `Dimensi vektor terdeteksi: ${provider.dimension} (hanya-baca).`
+          : "Dimensi vektor belum terdeteksi; akan tampil setelah permintaan embedding pertama.";
+        details.append(dimension);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "advanced-actions";
+      actions.append(button("Simpan pengaturan", async () => {
+        const payload = {};
+        for (const [name, { input, field }] of Object.entries(inputs)) {
+          if (field.type === "checkbox") {
+            payload[name] = input.checked;
+            continue;
+          }
+          const rawValue = input.value.trim();
+          if (rawValue === "") continue;
+          if (field.type === "number") {
+            const parsed = Number(rawValue);
+            if (!Number.isFinite(parsed)) {
+              errorEl.textContent = `${field.label} harus berupa angka.`;
+              return;
+            }
+            payload[name] = parsed;
+          } else {
+            payload[name] = input.value;
+          }
+        }
+        try {
+          await request(`/api/ai/providers/${provider.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ options: payload })
+          });
+          await loadRole(activeRole);
+        } catch (error) { errorEl.textContent = error.message; }
+      }, "primary"));
+      actions.append(button("Reset ke default", async () => {
+        try {
+          await request(`/api/ai/providers/${provider.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ options: {} })
+          });
+          await loadRole(activeRole);
+        } catch (error) { errorEl.textContent = error.message; }
+      }));
+      details.append(actions);
+      return details;
+    }
+
     tabs.forEach(tab => tab.addEventListener("click", async () => {
       tabs.forEach(item => item.setAttribute("aria-selected", String(item === tab)));
       try { await loadRole(tab.dataset.role); }
@@ -644,6 +778,26 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
         form.reset();
         await loadRole(activeRole);
       } catch (error) { errorEl.textContent = error.message; }
+    });
+
+    const workspaceInput = document.getElementById("workspace-root");
+    const workspaceStatus = document.getElementById("workspace-status");
+    const saveWorkspace = document.getElementById("save-workspace");
+    request("/api/settings/workspace")
+      .then(data => { workspaceInput.value = data.workspace_root || ""; })
+      .catch(error => { workspaceStatus.textContent = error.message; });
+    saveWorkspace.addEventListener("click", async () => {
+      workspaceStatus.textContent = "";
+      try {
+        const data = await request("/api/settings/workspace", {
+          method: "PUT",
+          body: JSON.stringify({ workspace_root: workspaceInput.value })
+        });
+        workspaceInput.value = data.workspace_root || workspaceInput.value;
+        workspaceStatus.textContent = "Folder workspace tersimpan.";
+      } catch (error) {
+        workspaceStatus.textContent = error.message;
+      }
     });
 
     loadRole(activeRole).catch(error => { errorEl.textContent = error.message; });

@@ -62,6 +62,7 @@ mod tests {
             vec![
                 "ai_api_keys",
                 "ai_providers",
+                "app_settings",
                 "chunks",
                 "collection_papers",
                 "collections",

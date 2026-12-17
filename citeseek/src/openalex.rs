@@ -5,20 +5,18 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::StatusCode;
 use serde::Deserialize;
-use tokio::sync::Mutex;
-use tokio::time::Instant;
 
 use crate::errors::AppError;
 use crate::models::{Paper, Source};
 use crate::papers::normalize_doi;
+use crate::source_http::{
+    DEFAULT_RETRY_DELAY, DEFAULT_TIMEOUT, RateLimiter, SourceResponse, send_with_retry,
+    user_agent,
+};
 
 const OPENALEX_SELECT: &str = "id,doi,title,publication_year,authorships,primary_location,best_oa_location,abstract_inverted_index,cited_by_count,type";
 const OPENALEX_FILTER: &str = "type:article|preprint";
-const MAX_RETRIES: u32 = 3;
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
-const DEFAULT_RETRY_DELAY: Duration = Duration::from_millis(500);
 const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Deserialize)]
@@ -142,35 +140,15 @@ fn normalize_work(work: OpenAlexWork) -> Paper {
         is_preprint,
         abstract_only: false,
         file_hash: None,
+        pdf_rel_path: None,
+        language: None,
+        similarity: None,
     }
 }
 
 impl LocationSource {
     fn source_name(&self) -> Option<&str> {
         self.display_name.as_deref()
-    }
-}
-
-struct RateLimiter {
-    interval: Duration,
-    next_allowed: Mutex<Instant>,
-}
-
-impl RateLimiter {
-    fn new(interval: Duration) -> Self {
-        Self {
-            interval,
-            next_allowed: Mutex::new(Instant::now()),
-        }
-    }
-
-    async fn wait(&self) {
-        let mut next_allowed = self.next_allowed.lock().await;
-        let now = Instant::now();
-        if *next_allowed > now {
-            tokio::time::sleep(*next_allowed - now).await;
-        }
-        *next_allowed = Instant::now() + self.interval;
     }
 }
 
@@ -191,7 +169,7 @@ impl OpenAlexClient {
         api_key: impl Into<String>,
         contact_email: &str,
     ) -> Result<Self, AppError> {
-        let user_agent = crate::source_http::user_agent(contact_email);
+        let user_agent = user_agent(contact_email);
         let http = reqwest::Client::builder()
             .timeout(DEFAULT_TIMEOUT)
             .user_agent(user_agent)
@@ -244,41 +222,11 @@ impl OpenAlexClient {
         &self,
         url: &str,
         params: &[(&str, String)],
-    ) -> Result<reqwest::Response, AppError> {
-        let mut attempt: u32 = 0;
-        loop {
-            self.rate_limiter.wait().await;
-            let response = self.http.get(url).query(params).send().await;
-            match response {
-                Ok(response) => {
-                    let status = response.status();
-                    if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-                        if attempt < MAX_RETRIES {
-                            let delay = self.retry_delay * 2u32.saturating_pow(attempt);
-                            tracing::warn!(
-                                %status,
-                                attempt = attempt + 1,
-                                "OpenAlex gagal sementara, mencoba ulang"
-                            );
-                            tokio::time::sleep(delay).await;
-                            attempt += 1;
-                            continue;
-                        }
-                        return Err(AppError::External(format!(
-                            "OpenAlex HTTP {status} setelah {} percobaan",
-                            attempt + 1
-                        )));
-                    }
-                    if !status.is_success() {
-                        return Err(AppError::External(format!("OpenAlex HTTP {status}")));
-                    }
-                    return Ok(response);
-                }
-                Err(err) => {
-                    return Err(AppError::External(format!("OpenAlex gagal dihubungi: {err}")));
-                }
-            }
-        }
+    ) -> Result<SourceResponse, AppError> {
+        send_with_retry(&self.rate_limiter, self.retry_delay, "OpenAlex", || {
+            self.http.get(url).query(params)
+        })
+        .await
     }
 }
 
@@ -399,7 +347,7 @@ mod tests {
             .and(query_param("api_key", "key-123"))
             .and(header(
                 "user-agent",
-                "CiteSeek/1.0 (+https://github.com/gibrandevlab/CITESEEK; gibrandevlab)",
+                crate::source_http::USER_AGENT,
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(payload))
             .mount(&server)
