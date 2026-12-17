@@ -125,7 +125,7 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 0.4rem;
+      gap: 0.5rem;
       padding: 0.52rem 1.1rem;
       border-radius: 999px;
       font-size: 0.85rem;
@@ -139,6 +139,13 @@
 
     .pill-btn:active {
       transform: scale(0.98);
+    }
+
+    .pill-btn .os-icon {
+      width: 1.1em;
+      height: 1.1em;
+      flex: none;
+      fill: currentColor;
     }
 
     .pill-ghost {
@@ -247,6 +254,115 @@
     .hero-meta {
       margin: 0;
       font-size: 0.8rem;
+      color: var(--text-faint);
+    }
+
+    /* Video Showcase (Apple / Codex / Claude style) */
+    .showcase {
+      position: relative;
+      width: 100%;
+      max-width: 1080px;
+      margin-top: clamp(2.75rem, 6vh, 4.25rem);
+      padding-inline: clamp(1.25rem, 4vw, 2.5rem);
+    }
+
+    .showcase-glow {
+      position: absolute;
+      left: 8%;
+      right: 8%;
+      top: 12%;
+      bottom: -6%;
+      background:
+        radial-gradient(ellipse 60% 70% at 30% 40%, rgba(99, 102, 241, 0.35), transparent 70%),
+        radial-gradient(ellipse 55% 65% at 72% 55%, rgba(56, 189, 248, 0.28), transparent 70%);
+      filter: blur(60px);
+      opacity: 0.75;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .video-frame {
+      position: relative;
+      z-index: 1;
+      border-radius: clamp(14px, 2vw, 24px);
+      padding: 6px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.04) 100%);
+      box-shadow:
+        0 40px 100px -24px rgba(0, 0, 0, 0.9),
+        0 0 0 1px rgba(255, 255, 255, 0.06);
+    }
+
+    .video-screen {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border-radius: calc(clamp(14px, 2vw, 24px) - 5px);
+      overflow: hidden;
+      background: #000;
+    }
+
+    .video-screen iframe {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      pointer-events: none;
+    }
+
+    .sound-toggle {
+      position: absolute;
+      right: 0.9rem;
+      bottom: 0.9rem;
+      z-index: 3;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.45rem 0.85rem 0.45rem 0.7rem;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(8, 11, 18, 0.6);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.78rem;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background-color 0.15s ease;
+    }
+
+    .sound-toggle:hover {
+      background: rgba(8, 11, 18, 0.82);
+    }
+
+    .sound-toggle svg {
+      width: 16px;
+      height: 16px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .sound-toggle .ic-on {
+      display: none;
+    }
+
+    .sound-toggle.is-unmuted .ic-on {
+      display: block;
+    }
+
+    .sound-toggle.is-unmuted .ic-off {
+      display: none;
+    }
+
+    .video-caption {
+      position: relative;
+      z-index: 1;
+      margin: 1.1rem 0 0;
+      font-size: 0.82rem;
       color: var(--text-faint);
     }
 
@@ -687,10 +803,33 @@
         width: 100%;
         max-width: 320px;
       }
+
+      .sound-toggle span {
+        display: none;
+      }
+
+      .sound-toggle {
+        padding: 0.5rem;
+      }
     }
   </style>
 </head>
 <body>
+  <!-- Ikon OS (sprite SVG) -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="i-windows" viewBox="0 0 24 24">
+        <path d="M0 3.449 9.75 2.1v9.451H0m10.949-9.602L24 0v11.4H10.949M0 12.6h9.75v9.451L0 20.699M10.949 12.6H24V24l-13.051-1.8"/>
+      </symbol>
+      <symbol id="i-apple" viewBox="0 0 24 24">
+        <path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/>
+      </symbol>
+      <symbol id="i-linux" viewBox="0 0 24 24">
+        <path fill-rule="evenodd" d="M12 1.5c-2.4 0-3.9 2-3.9 4.6 0 1.2.2 2.1-.4 3.2-.9 1.6-2.7 3.5-3.3 5.6-.5 1.7-.2 3.1.5 4.1-.7.5-1.6.9-1.7 1.6-.1.8.9 1.1 2 1.3 1.2.2 2.2.6 2.9 1 .9.5 2.2 1 3.9 1s3-.5 3.9-1c.7-.4 1.7-.8 2.9-1 1.1-.2 2.1-.5 2-1.3-.1-.7-1-1.1-1.7-1.6.7-1 1-2.4.5-4.1-.6-2.1-2.4-4-3.3-5.6-.6-1.1-.4-2-.4-3.2 0-2.6-1.5-4.6-3.9-4.6zM10.3 5.2c.5 0 .9.6.9 1.4s-.4 1.4-.9 1.4-.9-.6-.9-1.4.4-1.4.9-1.4zm3.4 0c.5 0 .9.6.9 1.4s-.4 1.4-.9 1.4-.9-.6-.9-1.4.4-1.4.9-1.4zM12 8.1c.9 0 2 .6 2 1.2 0 .5-1 1-2 1s-2-.5-2-1c0-.6 1.1-1.2 2-1.2zm0 4.6c1.6 0 2.7 2.4 2.7 4.9 0 2-1.1 3.4-2.7 3.4s-2.7-1.4-2.7-3.4c0-2.5 1.1-4.9 2.7-4.9z"/>
+      </symbol>
+    </defs>
+  </svg>
+
   <header>
     <div class="nav-inner">
       <div class="nav-left">
@@ -699,6 +838,7 @@
           <span>CiteSeek</span>
         </a>
         <nav aria-label="Navigasi utama">
+          <a href="#demo">Demo</a>
           <a href="#kemampuan">Kemampuan</a>
           <a href="#mulai">Cara Mulai</a>
           <a href="#cakupan">Cakupan</a>
@@ -723,12 +863,15 @@
 
         <div class="hero-cta">
           <a class="pill-btn pill-solid js-download-trigger" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.2.0/CiteSeek_1.2.0_x64-setup.exe">
+            <svg class="os-icon" aria-hidden="true"><use href="#i-windows"/></svg>
             Download untuk Windows (v1.2.0)
           </a>
           <a class="pill-btn pill-solid" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.2.0/CiteSeek_1.2.0_aarch64.dmg">
+            <svg class="os-icon" aria-hidden="true"><use href="#i-apple"/></svg>
             Download untuk macOS (v1.2.0)
           </a>
           <a class="pill-btn pill-ghost" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.2.0/citeseek-v1.2.0-linux-x86_64">
+            <svg class="os-icon" aria-hidden="true"><use href="#i-linux"/></svg>
             Download untuk Linux (v1.2.0)
           </a>
           <a class="pill-btn pill-ghost" href="https://github.com/gibrandevlab/CITESEEK">
@@ -736,6 +879,28 @@
           </a>
         </div>
         <p class="hero-meta">Gratis · Open Source (AGPL-3.0) · Windows, Linux &amp; macOS</p>
+      </div>
+
+      <!-- Video demo autoplay -->
+      <div class="showcase" id="demo">
+        <div class="showcase-glow" aria-hidden="true"></div>
+        <div class="video-frame">
+          <div class="video-screen">
+            <iframe
+              id="demo-video"
+              src="https://www.youtube-nocookie.com/embed/zS9HSMPvoRc?autoplay=1&mute=1&loop=1&playlist=zS9HSMPvoRc&controls=0&modestbranding=1&rel=0&playsinline=1&iv_load_policy=3&disablekb=1&fs=0&enablejsapi=1"
+              title="Demo CiteSeek"
+              allow="autoplay; encrypted-media; picture-in-picture"
+              referrerpolicy="strict-origin-when-cross-origin"
+              loading="eager"></iframe>
+            <button type="button" class="sound-toggle" id="sound-toggle" aria-pressed="false" aria-label="Aktifkan suara video">
+              <svg class="ic-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>
+              <svg class="ic-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>
+              <span id="sound-label">Nyalakan suara</span>
+            </button>
+          </div>
+        </div>
+        <p class="video-caption">Lihat CiteSeek bekerja — dari pencarian lintas sumber hingga jawaban bersitasi.</p>
       </div>
 
       <div class="container">
@@ -901,6 +1066,7 @@
 
   <script>
     (function () {
+      /* ---------- Modal unduhan ---------- */
       const modal = document.getElementById("dl-modal");
       const closeBtn = document.getElementById("dl-close");
       const doneBtn = document.getElementById("dl-done");
@@ -936,6 +1102,47 @@
         if (event.key === "Escape" && modal.classList.contains("is-open")) {
           closeModal();
         }
+      });
+
+      /* ---------- Video demo: autoplay saat terlihat, jeda saat keluar layar ---------- */
+      const frame = document.getElementById("demo-video");
+      const soundBtn = document.getElementById("sound-toggle");
+      const soundLabel = document.getElementById("sound-label");
+      let muted = true;
+      let ready = false;
+
+      function yt(func, args) {
+        if (!frame || !frame.contentWindow) return;
+        frame.contentWindow.postMessage(
+          JSON.stringify({ event: "command", func: func, args: args || [] }),
+          "*"
+        );
+      }
+
+      frame.addEventListener("load", function () {
+        ready = true;
+      });
+
+      if ("IntersectionObserver" in window) {
+        new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (!ready) return;
+            yt(entry.isIntersecting ? "playVideo" : "pauseVideo");
+          });
+        }, { threshold: 0.25 }).observe(frame);
+      }
+
+      soundBtn.addEventListener("click", function () {
+        muted = !muted;
+        yt(muted ? "mute" : "unMute");
+        if (!muted) {
+          yt("setVolume", [100]);
+          yt("playVideo");
+        }
+        soundBtn.classList.toggle("is-unmuted", !muted);
+        soundBtn.setAttribute("aria-pressed", String(!muted));
+        soundBtn.setAttribute("aria-label", muted ? "Aktifkan suara video" : "Matikan suara video");
+        soundLabel.textContent = muted ? "Nyalakan suara" : "Matikan suara";
       });
     })();
   </script>
