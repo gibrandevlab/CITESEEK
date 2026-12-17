@@ -1,0 +1,4 @@
+# sqlx checksums migration files byte-for-byte. Without a pinned eol a Windows
+# checkout with core.autocrlf=true rewrites them to CRLF and startup fails with
+# "migration was previously applied but has been modified".
+*.sql text eol=lf
