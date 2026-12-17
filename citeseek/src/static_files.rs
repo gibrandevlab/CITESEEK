@@ -120,6 +120,7 @@ fn static_headers(mime: &'static str) -> HeaderMap {
 static EMBEDDED_STATIC: include_dir::Dir<'static> =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/static");
 
+#[cfg(feature = "embed-static")]
 fn safe_embedded_path(path: &str) -> Option<PathBuf> {
     let trimmed = path.trim_start_matches('/');
     if trimmed.is_empty() {
