@@ -1,0 +1,11 @@
+/* CiteSeek companion stylesheet for the official pdf.js viewer.
+   Kept as a same-origin file because the viewer CSP is style-src 'self'. */
+mark.citeseek-highlight {
+  background: #ffe169;
+  color: #111;
+  padding: 0;
+  border-radius: 2px;
+}
+mark.citeseek-highlight span {
+  color: #111 !important;
+}

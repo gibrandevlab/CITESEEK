@@ -726,7 +726,8 @@ section { margin-top: 1.5rem; }
             "muted"
           )
         );
-        const snippet = el("p", item.snippet || "");
+        const snippetText = item.snippet || "";
+        const snippet = el("p", snippetText);
         card.appendChild(snippet);
         if (item.page) {
           const button = el("button", "Open in PDF (Page " + item.page + ")");
@@ -736,7 +737,7 @@ section { margin-top: 1.5rem; }
             if (item.is_abstract) {
               shell.viewer.open({
                 title: item.title || "Kutipan",
-                quote: item.snippet || "",
+                quote: snippetText,
                 message: "Sumber ini hanya berupa abstrak; tidak ada halaman PDF yang dapat ditampilkan.",
               });
               return;
@@ -749,8 +750,8 @@ section { margin-top: 1.5rem; }
               collectionId,
               docId,
               page: item.page,
-              highlight: item.snippet || "",
-              quote: item.snippet || "",
+              highlight: CiteSeekShell.buildHighlightAnchor(snippetText),
+              quote: snippetText,
               title: item.title || "PDF",
             });
           });
@@ -762,10 +763,11 @@ section { margin-top: 1.5rem; }
 
     function openQuote(paper, citation) {
       const title = paper.title || "Kutipan";
+      const citationText = citation.text || "";
       if (citation.is_abstract || !citation.page) {
         shell.viewer.open({
           title,
-          quote: citation.text || "",
+          quote: citationText,
           message: citation.is_abstract
             ? "Sumber ini hanya berupa abstrak; tidak ada halaman PDF yang dapat ditampilkan."
             : "Nomor halaman tidak tersedia untuk kutipan ini.",
@@ -775,7 +777,7 @@ section { margin-top: 1.5rem; }
       if (!paper.id) {
         shell.viewer.open({
           title,
-          quote: citation.text || "",
+          quote: citationText,
           message: "Paper tidak memiliki id untuk membuka PDF.",
         });
         return;
@@ -784,7 +786,7 @@ section { margin-top: 1.5rem; }
       if (!collectionId) {
         shell.viewer.open({
           title,
-          quote: citation.text || "",
+          quote: citationText,
           message: "Pilih koleksi untuk membuka PDF.",
         });
         return;
@@ -793,8 +795,8 @@ section { margin-top: 1.5rem; }
         collectionId,
         docId: paper.id,
         page: citation.page,
-        highlight: citation.text || "",
-        quote: citation.text || "",
+        highlight: CiteSeekShell.buildHighlightAnchor(citationText),
+        quote: citationText,
         title,
       });
     }

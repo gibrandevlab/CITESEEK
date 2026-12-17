@@ -58,6 +58,53 @@
     while (node && node.firstChild) node.removeChild(node.firstChild);
   }
 
+  // Build a short, printable anchor from a citation/snippet so the PDF viewer
+  // can find it in the text layer. Ellipses and Markdown markers are removed
+  // and the result is cut at a sentence/word boundary (120-200 characters).
+  function buildHighlightAnchor(value) {
+    var text = String(value || "");
+    text = text.replace(/[\u2026]+/g, " ").replace(/\.{3,}/g, " ");
+    text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+    text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+    text = text.replace(/^\s{0,3}#{1,6}\s+/gm, " ");
+    text = text.replace(/^\s{0,3}>\s?/gm, " ");
+    text = text.replace(/^\s{0,3}(?:[-*+]|\d+[.)])\s+/gm, " ");
+    text = text.replace(/[*_`~]{1,3}/g, " ");
+    text = text.replace(/\s+/g, " ").trim();
+    if (!text) return "";
+    var max = 200;
+    var min = 120;
+    if (text.length <= max) return text;
+    var slice = text.slice(0, max);
+    var sentenceEnd = Math.max(
+      slice.lastIndexOf(". "),
+      slice.lastIndexOf("! "),
+      slice.lastIndexOf("? ")
+    );
+    if (sentenceEnd + 1 >= min) return slice.slice(0, sentenceEnd + 1).trim();
+    var space = slice.lastIndexOf(" ");
+    if (space >= min) return slice.slice(0, space).trim();
+    return slice.trim();
+  }
+
+  // The reused PDF iframe reports when its document (and companion script) is
+  // ready. Only then is it safe to replace the highlight through postMessage.
+  var viewerBridge = { key: null, rev: 0, ready: false };
+  var viewerBridgeListening = false;
+
+  function ensureViewerBridgeListener() {
+    if (viewerBridgeListening) return;
+    viewerBridgeListening = true;
+    global.addEventListener("message", function (event) {
+      var data = event.data;
+      if (!data || data.type !== "citeseek:ready") return;
+      var frame = document.querySelector("#cs-viewer-frame iframe");
+      if (!frame || event.source !== frame.contentWindow) return;
+      if (data.rev !== undefined && Number(data.rev) !== viewerBridge.rev) return;
+      viewerBridge.ready = true;
+    });
+  }
+
   function parseTimestamp(value) {
     if (!value) return null;
     var raw = String(value);
@@ -707,7 +754,9 @@
       messageEl.textContent = opts.message || "";
       messageEl.hidden = !opts.message;
       var existing = frame.querySelector("iframe");
-      if (opts.url) {
+      if (opts.keepFrame) {
+        /* Keep the current iframe document; only the surrounding panel changes. */
+      } else if (opts.url) {
         if (!existing) {
           existing = document.createElement("iframe");
           existing.title = "Viewer PDF";
@@ -791,19 +840,50 @@
         });
         return;
       }
+      ensureViewerBridgeListener();
       var pdfUrl =
         "/api/collections/" +
         encodeURIComponent(opts.collectionId) +
         "/documents/" +
         encodeURIComponent(opts.docId) +
         "/pdf";
+      var key = String(opts.collectionId) + "/" + String(opts.docId);
+      var highlight = buildHighlightAnchor(opts.highlight || opts.quote || "");
+      var existingFrame = document.querySelector("#cs-viewer-frame iframe");
+      if (existingFrame && viewerBridge.ready && viewerBridge.key === key) {
+        var nextRev = viewerBridge.rev + 1;
+        viewerBridge.rev = nextRev;
+        existingFrame.contentWindow.postMessage(
+          {
+            type: "citeseek:highlight",
+            page: page,
+            highlight: highlight,
+            rev: nextRev
+          },
+          "*"
+        );
+        openViewer({
+          keepFrame: true,
+          title: opts.title || "PDF",
+          meta: opts.meta || "Halaman " + page,
+          quote: opts.quote || "",
+          message: opts.message || ""
+        });
+        return;
+      }
+      var rev = viewerBridge.rev + 1;
+      viewerBridge.key = key;
+      viewerBridge.rev = rev;
+      viewerBridge.ready = false;
       var viewerUrl =
         "/static/pdfjs/web/viewer.html?file=" +
         encodeURIComponent(pdfUrl) +
         "&page=" +
         encodeURIComponent(page) +
         "&highlight=" +
-        encodeURIComponent(opts.highlight || opts.quote || "");
+        encodeURIComponent(highlight) +
+        "&rev=" +
+        rev;
       openViewer({
         url: viewerUrl,
         title: opts.title || "PDF",
@@ -850,6 +930,7 @@
 
   global.CiteSeekShell = {
     create: create,
+    buildHighlightAnchor: buildHighlightAnchor,
     paperKey: paperKey,
     domId: domId,
     flipReorder: flipReorder,
