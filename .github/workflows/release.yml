@@ -10,6 +10,9 @@ on:
 permissions:
   contents: write
 
+# Repo ini memakai object format SHA-256. actions/checkout baru mendukung
+# inisialisasi repo SHA-256 sejak v6.0.3 ("mismatched algorithms: client
+# sha1; server sha256" terjadi di v4/v5).
 jobs:
   # ---------------------------------------------------------------------------
   # Tentukan versi: dari tag (mis. v1.2.0 -> 1.2.0) atau dari tauri.conf.json
@@ -21,7 +24,7 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
       folder: ${{ steps.ver.outputs.folder }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.ref }}
 
@@ -70,7 +73,7 @@ jobs:
     needs: resolve
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.ref }}
 
@@ -129,7 +132,7 @@ jobs:
     needs: resolve
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.ref }}
 
@@ -181,7 +184,7 @@ jobs:
     needs: resolve
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.ref }}
 
@@ -220,7 +223,7 @@ jobs:
     needs: [resolve, windows, macos, linux]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.ref }}
 
