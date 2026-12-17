@@ -126,12 +126,11 @@ pub fn default_hf_endpoint() -> String {
         .unwrap_or_else(|| DEFAULT_HF_ENDPOINT.to_string())
 }
 
-/// Platforms with a supported native embedding backend: Windows x64, macOS,
-/// and Linux x64.
+/// Whether this build can run the native embedding backend: the
+/// `native-embedding` feature is on and the target has a prebuilt ONNX Runtime
+/// archive (Windows x64, Linux x64, Apple Silicon macOS).
 pub fn platform_supported() -> bool {
-    cfg!(all(target_os = "windows", target_arch = "x86_64"))
-        || cfg!(target_os = "macos")
-        || cfg!(all(target_os = "linux", target_arch = "x86_64"))
+    crate::native_embedding::platform_supported()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1360,6 +1359,9 @@ mod tests {
 
     #[tokio::test]
     async fn download_full_verifies_both_files_and_renames_parts() {
+        if !platform_supported() {
+            return;
+        }
         let spec = test_spec();
         let server = start_server(server_files(&spec), Duration::ZERO, true).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1395,6 +1397,9 @@ mod tests {
 
     #[tokio::test]
     async fn resume_from_part_sends_range_and_keeps_checksum_valid() {
+        if !platform_supported() {
+            return;
+        }
         let spec = test_spec();
         let server = start_server(server_files(&spec), Duration::ZERO, true).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1429,6 +1434,9 @@ mod tests {
 
     #[tokio::test]
     async fn server_ignoring_range_restarts_from_zero_and_succeeds() {
+        if !platform_supported() {
+            return;
+        }
         let spec = test_spec();
         let server = start_server(server_files(&spec), Duration::ZERO, false).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1458,6 +1466,9 @@ mod tests {
 
     #[tokio::test]
     async fn follow_redirect_response_keeps_the_range_header() {
+        if !platform_supported() {
+            return;
+        }
         let spec = test_spec();
         let server = start_server(server_files(&spec), Duration::ZERO, true).await;
         let model_request = model_path(&spec, &spec.files[0]);
@@ -1533,6 +1544,9 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_interrupts_a_stalled_download() {
+        if !platform_supported() {
+            return;
+        }
         let spec = test_spec();
         let server = start_server(server_files(&spec), Duration::from_secs(10), true).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1548,6 +1562,9 @@ mod tests {
 
     #[tokio::test]
     async fn checksum_mismatch_fails_and_removes_corrupt_download() {
+        if !platform_supported() {
+            return;
+        }
         let mut spec = test_spec();
         spec.files[0].sha256 = "0".repeat(64);
         let server = start_server(server_files(&spec), Duration::ZERO, true).await;
@@ -1565,6 +1582,9 @@ mod tests {
 
     #[tokio::test]
     async fn disk_error_is_reported_as_failed_download() {
+        if !platform_supported() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         // A regular file where the models directory should be makes
         // create_dir_all fail, emulating an unwritable disk.
@@ -1597,6 +1617,9 @@ mod tests {
 
     #[tokio::test]
     async fn only_one_download_runs_at_a_time() {
+        if !platform_supported() {
+            return;
+        }
         let spec = test_spec();
         let server = start_server(server_files(&spec), Duration::from_secs(10), true).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1630,6 +1653,9 @@ mod tests {
 
     #[tokio::test]
     async fn status_reports_not_downloaded_inactive_active_and_delete() {
+        if !platform_supported() {
+            return;
+        }
         let spec = test_spec();
         let server = start_server(server_files(&spec), Duration::ZERO, true).await;
         let dir = tempfile::tempdir().unwrap();

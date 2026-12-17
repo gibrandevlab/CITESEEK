@@ -5,10 +5,13 @@ edition = "2024"
 build = "build.rs"
 
 [features]
-default = []
+default = ["native-embedding"]
 # Embed the whole static/ tree (including pdfjs/ and citeseek-viewer.js) into
 # the binary so the desktop app can run without a static/ folder next to it.
 embed-static = ["dep:include_dir"]
+# Built-in ONNX embedding backend (ort + tokenizers). Off makes the native
+# provider and model download report "not available on this platform".
+native-embedding = ["dep:ort", "dep:tokenizers"]
 
 [dependencies]
 anyhow = "1.0.105"
@@ -18,6 +21,14 @@ dirs = "7.0.0"
 include_dir = { version = "0.7.4", optional = true }
 dotenvy = "0.15.7"
 open = "5"
+# Exact pin: ort 2.x is still pre-release and its API changes between RCs.
+# `download-binaries` links ONNX Runtime statically (no onnxruntime.dll from
+# System32); `tls-native` is required by ort-sys to fetch the prebuilt archive.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "api-31"], optional = true }
+# Default features pull C++ compilers (onig/esaxx); `regex` is the verified
+# feature name for the fancy-regex backend. `convert` reads the legacy
+# tokenizer.json pinned in model_download.rs.
+tokenizers = { version = "=1.0.0", default-features = false, features = ["unigram", "normalizers", "convert", "regex"], optional = true }
 futures = "0.3.34"
 quick-xml = "0.42.0"
 reqwest = { version = "0.13.5", features = ["json", "query", "stream"] }

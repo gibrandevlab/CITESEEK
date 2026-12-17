@@ -23,6 +23,7 @@ mod ingestion;
 mod llm;
 mod models;
 mod model_download;
+mod native_embedding;
 mod openalex;
 mod papers;
 pub mod paths;

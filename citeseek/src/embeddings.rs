@@ -5,8 +5,8 @@
 //! falling back to `EMBED_PROVIDER` from the environment. Requests are routed
 //! to the matching [`EmbeddingProvider`] implementation:
 //!
-//! - `native` — built-in ONNX backend (no Ollama required); inference is wired
-//!   in a follow-up change, until then this provider returns "not available";
+//! - `native` — built-in ONNX backend (no Ollama required), behind the
+//!   `native-embedding` feature;
 //! - `ollama` — local Ollama server (OpenAI-compatible endpoint);
 //! - `api` — configured HTTP provider pool / `.env` fallback (historical default).
 //!

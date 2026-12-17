@@ -1,9 +1,8 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 //! Embedding backends behind one trait.
 //!
-//! - [`ProviderKind::Native`] is the built-in ONNX backend. Inference is wired
-//!   in a separate change; until then [`NativeEmbeddingProvider`] returns a
-//!   clear "not available" error.
+//! - [`ProviderKind::Native`] is the built-in ONNX backend in
+//!   [`crate::native_embedding`], behind the `native-embedding` feature.
 //! - [`ProviderKind::Ollama`] talks to a local Ollama server using the same
 //!   OpenAI-compatible `/embeddings` request the app has always used.
 //! - [`ProviderKind::Api`] is the historical behaviour: the configured
@@ -507,43 +506,7 @@ impl EmbeddingProvider for OllamaEmbeddingProvider {
     }
 }
 
-/// Placeholder for the built-in ONNX embedding backend. The model download and
-/// index bookkeeping exist, but inference is wired in a follow-up change. Until
-/// then selecting `native` fails explicitly instead of silently falling back to
-/// another provider.
-#[derive(Clone)]
-pub struct NativeEmbeddingProvider {
-    model: String,
-}
-
-impl NativeEmbeddingProvider {
-    pub fn new(model: impl Into<String>) -> Self {
-        Self {
-            model: model.into(),
-        }
-    }
-}
-
-#[async_trait]
-impl EmbeddingProvider for NativeEmbeddingProvider {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Native
-    }
-
-    fn model_id(&self) -> &str {
-        &self.model
-    }
-
-    async fn embed(
-        &self,
-        _texts: &[String],
-        _is_query: bool,
-    ) -> Result<EmbeddingOutput, AppError> {
-        Err(AppError::External(
-            "provider embedding native belum tersedia pada build ini".to_string(),
-        ))
-    }
-}
+pub use crate::native_embedding::NativeEmbeddingProvider;
 
 #[cfg(test)]
 mod tests {
