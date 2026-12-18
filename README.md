@@ -65,6 +65,13 @@ opsional, dan endpoint LLM/embedding kompatibel OpenAI.
   dipakai pada request. Pencarian dan chat hanya membandingkan vektor dengan
   model dan dimensi yang sama; dokumen yang di-embed dengan model lain dilewati
   dengan peringatan agar di-embed ulang.
+- **Server MCP headless (opsional).** Binary standalone yang sama dapat berjalan
+  sebagai server Model Context Protocol lewat flag `--mcp` (transport stdio,
+  tanpa membuka web UI, browser, atau port). Pencarian, koleksi, chat, riwayat,
+  ekspor sitasi, dan pengaturan CiteSeek tersedia sebagai tool MCP untuk klien
+  seperti Claude Desktop, VS Code, Cursor, atau agen lain. Lihat bagian
+  **Server MCP (Opsional)** di bawah dan panduan lengkap di
+  [`docs/mcp.md`](docs/mcp.md).
 
 ## Prasyarat
 
@@ -210,6 +217,85 @@ Setelah aplikasi terbuka:
 4. (Opsional) Ubah **folder workspace** tempat PDF koleksi disimpan dan atur
    **Pengaturan lanjutan** per provider bila perlu.
 5. Kembali ke halaman pencarian atau koleksi untuk mulai menggunakan CiteSeek.
+
+### 4. Server MCP (Opsional)
+
+CiteSeek dapat dipakai sebagai server MCP oleh klien yang mendukung
+[Model Context Protocol](https://modelcontextprotocol.io/), sehingga pencarian
+literatur, koleksi, chat, riwayat, dan ekspor sitasi bisa dipanggil langsung
+dari agen AI. Mode ini berjalan *headless*: tidak membuka jendela, browser,
+maupun port HTTP.
+
+**Yang perlu disiapkan**
+
+1. Unduh binary **standalone** dari GitHub Releases, bukan installer GUI:
+   - Windows: `citeseek-v<versi>-windows-x64.exe`
+   - Linux: `citeseek-v<versi>-linux-x86_64`
+2. Letakkan binary di path tetap yang mudah diingat, misalnya
+   `C:\Tools\CiteSeek\citeseek.exe` (Windows). Jangan gunakan `app.exe` atau
+   binary di folder instalasi desktop sebagai entry point MCP.
+3. (Opsional) Atur provider AI dan embedding terlebih dahulu di aplikasi
+   desktop, agar database yang sama sudah berisi kredensial dan model.
+
+**Konfigurasi klien MCP**
+
+Contoh konfigurasi generik untuk klien dengan format `mcpServers` (Claude
+Desktop, Cursor, VS Code Copilot, dan lainnya):
+
+```json
+{
+  "mcpServers": {
+    "citeseek": {
+      "command": "C:\\Tools\\CiteSeek\\citeseek.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+- Ganti `command` dengan path absolut binary standalone. Di JSON Windows,
+  backslash harus ditulis dua kali (`\\`), atau gunakan garis miring biasa
+  (`C:/Tools/CiteSeek/citeseek.exe`).
+- Di macOS/Linux, arahkan `command` ke path binary, misalnya
+  `/usr/local/bin/citeseek`.
+- Server dijalankan otomatis oleh klien MCP lewat stdio. Untuk uji manual di
+  terminal, jalankan `citeseek.exe --mcp`; proses akan menunggu perintah
+  JSON-RPC dan berhenti saat input ditutup atau `Ctrl+C` ditekan.
+- **Data CiteSeek** mengikuti folder data default OS
+  (`%APPDATA%\CiteSeek` di Windows,
+  `~/Library/Application Support/CiteSeek` di macOS,
+  `~/.local/share/citeseek` di Linux), sama seperti aplikasi desktop. Jika
+  memakai folder data lain, tambahkan:
+
+  ```json
+  "env": {
+    "DATA_DIR": "D:\\CiteSeekData"
+  }
+  ```
+
+  Di dalam objek `citeseek`, sejajar dengan `command` dan `args`.
+- Setelah klien dijalankan ulang, panggil tool **`system.health`** untuk
+  memastikan koneksi berjalan; hasil yang diharapkan adalah `{"status":"ok"}`.
+  Tool CiteSeek muncul dengan nama `mcp__citeseek__*`, antara lain
+  `search_start`, `jobs_get`, `collections_*`, `chat_start`, `sessions_*`,
+  `export_citations`, dan `embedding_*`.
+
+Contoh lokasi file konfigurasi untuk beberapa klien:
+
+- **Claude Desktop (Windows):**
+  `%APPDATA%\Claude\claude_desktop_config.json`
+- **Claude Desktop (macOS):**
+  `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Claude Desktop (Linux):**
+  `~/.config/Claude/claude_desktop_config.json`
+- **VS Code:** `.mcp.json` di root workspace (format `mcpServers`), atau
+  `.vscode/mcp.json` untuk format lama `servers`.
+
+> **Catatan:** Server MCP dan aplikasi desktop berbagi file SQLite yang sama
+> (`citeseek.db`). Hindari penulisan berat bersamaan dari keduanya; bila perlu,
+> arahkan server MCP ke `DATA_DIR` terpisah. Mode `--mcp-http` belum tersedia;
+> transport yang didukung hanya stdio. Detail tool, contoh konfigurasi per
+> klien, dan cara menambah capability ada di [`docs/mcp.md`](docs/mcp.md).
 
 ## Konfigurasi Opsional
 
@@ -401,6 +487,10 @@ dan konverter di-mock, dengan database SQLite lokal (tanpa memerlukan MySQL).
 - Mengganti model embedding membuat dokumen lama perlu di-embed ulang.
 - Highlight di viewer PDF mencocokkan teks pada text layer PDF.js dan bisa
   kurang akurat pada tata letak dua kolom, tabel, atau rumus yang kompleks.
+- Mode MCP hanya tersedia lewat transport stdio pada binary standalone;
+  `--mcp-http` belum diimplementasikan. Server MCP dan GUI berbagi database
+  SQLite yang sama sehingga penulisan berat bersamaan dapat memunculkan
+  `database is locked` (tidak merusak data).
 
 ## Lisensi & Atribusi
 

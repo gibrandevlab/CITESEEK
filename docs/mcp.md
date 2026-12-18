@@ -1,7 +1,10 @@
 # Server MCP CiteSeek (mode headless)
 
 CiteSeek dapat berjalan sebagai server [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
-lewat transport **stdio**, memakai binary yang sama dengan mode web UI.
+lewat transport **stdio**, memakai binary standalone yang sama dengan mode web
+UI. Gunakan artefak rilis standalone (`citeseek-v<versi>-windows-x64.exe` /
+`citeseek-v<versi>-linux-x86_64`), bukan `app.exe` atau binary di folder
+instalasi desktop.
 
 Daftar tool, nama, deskripsi, JSON Schema input/output, serta anotasi
 read-only/destructive **diturunkan langsung dari capability registry** di
@@ -28,7 +31,12 @@ citeseek --mcp
 - Database `citeseek.db` dibuka sama seperti mode web. Lokasi data mengikuti
   env `DATA_DIR`, atau default per-user bila tidak diset.
 
-Path binary rilis (keluaran standar Cargo untuk nama paket `citeseek`):
+Artefak rilis standalone (unduh dari GitHub Releases):
+
+- Windows: `citeseek-v<versi>-windows-x64.exe`
+- Linux: `citeseek-v<versi>-linux-x86_64`
+
+Path binary hasil build Cargo lokal (untuk pengembangan):
 
 - Windows: `target\release\citeseek.exe`
 - macOS/Linux: `target/release/citeseek`
@@ -106,7 +114,46 @@ arahkan proses headless ke `DATA_DIR` terpisah.
 
 ## Contoh konfigurasi klien MCP
 
-Ganti `C:\path\ke\citeseek.exe` dengan path binary yang sebenarnya.
+Ganti `C:\Tools\CiteSeek\citeseek.exe` dengan path absolut binary standalone
+yang sebenarnya. Di JSON Windows, backslash harus ditulis dua kali (`\\`).
+
+### Konfigurasi umum (format `mcpServers`)
+
+Berlaku untuk klien yang memakai format `mcpServers` seperti Claude Desktop,
+Cursor, dan VS Code Copilot.
+
+```json
+{
+  "mcpServers": {
+    "citeseek": {
+      "command": "C:\\Tools\\CiteSeek\\citeseek.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Jika memakai folder data CiteSeek selain default OS, tambahkan `env` di dalam
+objek `citeseek`:
+
+```json
+{
+  "mcpServers": {
+    "citeseek": {
+      "command": "C:\\Tools\\CiteSeek\\citeseek.exe",
+      "args": ["--mcp"],
+      "env": {
+        "DATA_DIR": "D:\\CiteSeekData"
+      }
+    }
+  }
+}
+```
+
+Setelah klien dijalankan ulang, panggil tool `system.health`; hasil yang
+diharapkan adalah `{"status":"ok"}`. Tool CiteSeek muncul sebagai
+`mcp__citeseek__*`, misalnya `search_start` yang mengembalikan `job_id` lalu
+dipantau dengan `jobs_get`.
 
 ### Claude Desktop
 
@@ -166,3 +213,24 @@ VS Code punya dua format konfigurasi yang berbeda (sumber:
 > Catatan: format `servers` di `.vscode/mcp.json` menandai Local harness yang
 > **deprecated** (akan dihapus Februari 2027). Untuk konfigurasi Copilot baru,
 > utamakan format portabel `mcpServers`.
+
+### DeepSeek Harness
+
+DeepSeek Harness mengelola server MCP lewat plugin
+`@deepseek-ai/dsh-mcp-client`, bukan file JSON `mcpServers`. Tambahkan baris
+berikut ke patch profil atau bundle konfigurasi:
+
+```yaml
+- insert:
+    - id: citeseek-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: citeseek
+        transport: stdio
+        command: 'C:\Tools\CiteSeek\citeseek.exe'
+        args: ['--mcp']
+        failOnStartupError: true
+```
+
+Setelah baris aktif, tool CiteSeek muncul sebagai `mcp__citeseek__*` dan dapat
+diverifikasi dengan tool `system.health`.
