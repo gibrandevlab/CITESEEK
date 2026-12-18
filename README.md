@@ -149,6 +149,36 @@ server dengan rapi.
   1. Unduh `CiteSeek_<versi>_aarch64.dmg` dari GitHub Releases.
   2. Buka `.dmg` dan seret **CiteSeek.app** ke folder **Applications**.
 
+### Upgrade ke Versi Baru (Data Tetap Aman)
+
+Tidak perlu uninstall versi lama atau menghapus folder data. Cukup jalankan
+installer/binary versi baru; aplikasi memakai folder data pengguna yang sama.
+
+- **Windows:** `%APPDATA%\CiteSeek` berisi `citeseek.db`, folder `models/`, dan
+  `backups/`. Installer NSIS memasang aplikasi ke `%LOCALAPPDATA%\CiteSeek`,
+  terpisah dari data pengguna.
+- **macOS:** `~/Library/Application Support/CiteSeek`.
+- **Linux:** `~/.local/share/citeseek` (database) dan folder `models/` mengikuti
+  data dir; `CITESEEK_MODELS_DIR`/`DATA_DIR` tetap dihormati.
+- **Workspace PDF:** default di `Documents/CiteSeek` (bisa diubah di Pengaturan
+  AI). Path-nya disimpan di database dan tidak diubah saat upgrade.
+- **Konfigurasi AI, API key, provider, koleksi, dan riwayat** tersimpan di
+  SQLite yang sama dan dipertahankan oleh migrasi.
+
+Saat versi baru memiliki skema database yang lebih baru, CiteSeek:
+
+1. membuat backup konsisten di `CiteSeek/backups/citeseek-v<versi>-<waktu>.db`
+   sebelum migrasi (menyimpan 5 backup terakhir);
+2. menjalankan migrasi SQLite secara bertahap dan aditif (`ALTER TABLE ADD
+   COLUMN`, `CREATE TABLE/INDEX`, atau rebuild tabel yang menyalin data);
+3. tidak menimpa file migrasi lama dan tidak mengganti database. Jika migrasi
+   gagal, database dan backup tetap ada dan aplikasi berhenti dengan pesan
+   error.
+
+Untuk restore manual: tutup CiteSeek, ganti `citeseek.db` dengan file dari
+`backups/`, lalu buka kembali aplikasi. Jangan menghapus folder data kecuali
+Anda memang ingin reset total.
+
 > **Catatan keamanan (build unsigned):** Rilis belum memakai *code signing*.
 > Di Windows SmartScreen, klik **More info → Run anyway**; di macOS
 > Gatekeeper, klik kanan **CiteSeek.app → Open** pada pemakaian pertama.
@@ -197,6 +227,7 @@ provider di database. Jangan commit `.env` yang berisi rahasia.
 | `SEMANTIC_SCHOLAR_API_KEY` | Opsional; tanpa key laju dibatasi lebih ketat. |
 | `NCBI_API_KEY` | Opsional untuk PubMed (tanpa key 3 permintaan/detik, dengan key 10/detik). |
 | `DATA_DIR` | Override lokasi penyimpanan database, PDF, dan berkas (default mengikuti folder data OS). |
+| `CITESEEK_MODELS_DIR` | Override lokasi model embedding native (default di samping database). |
 | `CITESEEK_STATIC_DIR` | Pengembangan: override lokasi folder `static/` (mis. PDF.js) pada build tanpa `embed-static`. |
 | `PYTHON_BIN` | Opsional, fallback ekstraksi PDF (`pymupdf4llm`); default `python3`. |
 | `BIND_ADDR` | Alamat bind; default `127.0.0.1:8787`. |

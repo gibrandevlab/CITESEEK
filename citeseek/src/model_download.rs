@@ -112,9 +112,31 @@ pub fn models_dir() -> PathBuf {
     {
         return PathBuf::from(raw.trim());
     }
-    dirs::data_dir()
+    // Prefer the same per-user data directory that hosts `citeseek.db` so an
+    // upgrade (and a custom DATA_DIR) keeps model files next to the database.
+    // Existing installations that already have the legacy
+    // `dirs::data_dir()/CiteSeek/models` layout (Linux uses a lowercase app
+    // folder) keep using it until the new location exists.
+    let legacy = dirs::data_dir()
         .map(|dir| dir.join("CiteSeek").join("models"))
-        .unwrap_or_else(|| PathBuf::from("models"))
+        .unwrap_or_else(|| PathBuf::from("models"));
+    let data_dir = std::env::var("DATA_DIR")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| crate::paths::default_data_dir().ok());
+    match data_dir {
+        Some(data_dir) => {
+            let canonical = data_dir.join("models");
+            if canonical == legacy || canonical.exists() || !legacy.exists() {
+                canonical
+            } else {
+                legacy
+            }
+        }
+        None => legacy,
+    }
 }
 
 /// Hugging Face endpoint, overridable with `CITESEEK_HF_ENDPOINT`.
