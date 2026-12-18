@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 #![allow(dead_code)] // Some models are only used by later milestones.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,7 +130,7 @@ impl Paper {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Filters {
     pub year_from: Option<i32>,
     pub year_to: Option<i32>,

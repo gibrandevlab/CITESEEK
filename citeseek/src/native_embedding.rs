@@ -19,7 +19,7 @@
 //! the provider and model manager report "tidak tersedia di platform ini".
 use async_trait::async_trait;
 
-use crate::embedding_provider::{EmbeddingOutput, EmbeddingProvider, ProviderKind};
+use crate::embedding_provider::{EmbeddingOutput, EmbeddingProvider};
 use crate::errors::AppError;
 
 pub const DEFAULT_MAX_LENGTH: usize = 512;
@@ -144,10 +144,6 @@ impl NativeEmbeddingProvider {
 
 #[async_trait]
 impl EmbeddingProvider for NativeEmbeddingProvider {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Native
-    }
-
     fn model_id(&self) -> &str {
         &self.model
     }

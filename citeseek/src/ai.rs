@@ -36,6 +36,10 @@ pub struct ProviderInput {
     pub is_enabled: bool,
     #[serde(default)]
     pub options: Option<RawOptions>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub key_label: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -206,13 +210,15 @@ pub async fn active_credentials(
     validate_role(role)?;
     let rows = sqlx::query(
         "SELECT p.id AS provider_id, k.id AS key_id, p.provider_name, p.base_url, \
-         p.model_name, p.options_json, COALESCE(k.api_key, '') AS api_key \
+         p.model_name, p.options_json, COALESCE(k.api_key, '') AS api_key, \
+         CASE WHEN k.id IS NOT NULL THEN k.last_used_at ELSE s.value END AS effective_last_used \
          FROM ai_providers p \
          LEFT JOIN ai_api_keys k ON k.provider_id = p.id AND k.is_active = 1 \
+         LEFT JOIN app_settings s ON s.key = 'provider_last_used:' || p.id \
          WHERE p.role = ? AND p.is_enabled = 1 \
            AND (k.id IS NOT NULL OR NOT EXISTS \
              (SELECT 1 FROM ai_api_keys existing WHERE existing.provider_id = p.id)) \
-         ORDER BY (k.last_used_at IS NOT NULL), k.last_used_at, k.id, p.id",
+         ORDER BY (effective_last_used IS NOT NULL), effective_last_used, k.id, p.id",
     )
     .bind(role)
     .fetch_all(pool)
@@ -237,7 +243,7 @@ pub async fn claim_credentials(
     role: &str,
 ) -> Result<Vec<ProviderCredential>, AppError> {
     let credentials = active_credentials(pool, role).await?;
-    if let Some(first) = credentials.iter().find(|candidate| candidate.key_id.is_some()) {
+    if let Some(first) = credentials.first() {
         mark_key_used(pool, first).await?;
     }
     Ok(credentials)
@@ -252,9 +258,19 @@ pub async fn mark_key_used(
             "UPDATE ai_api_keys SET last_used_at = \
              strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?",
         )
-            .bind(key_id)
-            .execute(pool)
-            .await?;
+        .bind(key_id)
+        .execute(pool)
+        .await?;
+    } else if credential.provider_id > 0 {
+        let key = format!("provider_last_used:{}", credential.provider_id);
+        sqlx::query(
+            "INSERT INTO app_settings (key, value) \
+             VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(key)
+        .execute(pool)
+        .await?;
     }
     Ok(())
 }
@@ -336,9 +352,32 @@ pub async fn create(
     .bind(options_json)
     .execute(&state.db)
     .await?;
+    let provider_id = result.last_insert_rowid();
+    if input.role.trim() == "embedding" && input.is_enabled {
+        sqlx::query("UPDATE ai_providers SET is_enabled = 0 WHERE role = 'embedding' AND id != ?")
+            .bind(provider_id)
+            .execute(&state.db)
+            .await?;
+    }
+    if let Some(api_key) = input.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        let label = input
+            .key_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .unwrap_or("Key 1");
+        sqlx::query(
+            "INSERT INTO ai_api_keys (provider_id, key_label, api_key, is_active) VALUES (?, ?, ?, 1)",
+        )
+        .bind(provider_id)
+        .bind(label)
+        .bind(api_key)
+        .execute(&state.db)
+        .await?;
+    }
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "id": result.last_insert_rowid() })),
+        Json(json!({ "id": provider_id })),
     ))
 }
 
@@ -365,6 +404,8 @@ pub async fn update(
         model_name: input.model_name.unwrap_or(row.try_get("model_name")?),
         is_enabled: input.is_enabled.unwrap_or(row.try_get("is_enabled")?),
         options: new_options.clone(),
+        api_key: None,
+        key_label: None,
     };
     validate_provider(&candidate)?;
     let options_json = match &new_options {
@@ -386,6 +427,12 @@ pub async fn update(
     .bind(id)
     .execute(&state.db)
     .await?;
+    if candidate.role == "embedding" && candidate.is_enabled {
+        sqlx::query("UPDATE ai_providers SET is_enabled = 0 WHERE role = 'embedding' AND id != ?")
+            .bind(id)
+            .execute(&state.db)
+            .await?;
+    }
     Ok(Json(json!({ "updated": true })))
 }
 
@@ -627,6 +674,55 @@ mod tests {
             .unwrap();
             assert_eq!(stored.as_deref(), Some(expected));
         }
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn claim_credentials_rotates_round_robin_across_keyed_and_keyless_providers() {
+        let pool = crate::db::test_pool().await.unwrap();
+        // Provider 1: keyless (e.g. Ollama Lokal)
+        let p1 = sqlx::query(
+            "INSERT INTO ai_providers (role, provider_name, base_url, model_name, is_enabled) \
+             VALUES ('llm', 'Ollama', 'http://localhost:11434/v1', 'qwen2.5:7b', 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+        // Provider 2: with 2 active keys and 1 disabled key
+        let p2 = sqlx::query(
+            "INSERT INTO ai_providers (role, provider_name, base_url, model_name, is_enabled) \
+             VALUES ('llm', 'OpenAI', 'https://api.openai.com/v1', 'gpt-4o-mini', 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+        sqlx::query("INSERT INTO ai_api_keys (provider_id, key_label, api_key, is_active) VALUES (?, 'Key A', 'sk-a', 1)")
+            .bind(p2).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO ai_api_keys (provider_id, key_label, api_key, is_active) VALUES (?, 'Key B', 'sk-b', 1)")
+            .bind(p2).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO ai_api_keys (provider_id, key_label, api_key, is_active) VALUES (?, 'Key Off', 'sk-off', 0)")
+            .bind(p2).execute(&pool).await.unwrap();
+
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let creds = claim_credentials(&pool, "llm").await.unwrap();
+            assert_eq!(creds.len(), 3);
+            seen.push((creds[0].provider_id, creds[0].api_key.clone()));
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            seen,
+            vec![
+                (p1, String::new()),
+                (p2, "sk-a".to_string()),
+                (p2, "sk-b".to_string()),
+            ]
+        );
+        // 4th call wraps back to p1
+        let fourth = claim_credentials(&pool, "llm").await.unwrap();
+        assert_eq!(fourth[0].provider_id, p1);
         pool.close().await;
     }
 }

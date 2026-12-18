@@ -23,7 +23,7 @@ use sqlx::SqlitePool;
 use crate::errors::AppError;
 use crate::provider_options::{self, EmbeddingOptions};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderKind {
     Native,
@@ -75,8 +75,6 @@ pub struct EmbeddingOutput {
 /// be safe to call concurrently.
 #[async_trait]
 pub trait EmbeddingProvider: Send + Sync {
-    fn kind(&self) -> ProviderKind;
-
     fn model_id(&self) -> &str;
 
     /// Embed `texts`, preserving order. `is_query` selects the query prefix
@@ -166,10 +164,6 @@ impl HttpEmbeddingProvider {
             self.db = Some(pool);
         }
         self
-    }
-
-    pub fn model(&self) -> &str {
-        &self.model
     }
 
     async fn embed_batch(
@@ -397,10 +391,6 @@ impl HttpEmbeddingProvider {
 
 #[async_trait]
 impl EmbeddingProvider for HttpEmbeddingProvider {
-    fn kind(&self) -> ProviderKind {
-        self.kind
-    }
-
     fn model_id(&self) -> &str {
         &self.model
     }
@@ -446,10 +436,6 @@ impl ApiEmbeddingProvider {
 
 #[async_trait]
 impl EmbeddingProvider for ApiEmbeddingProvider {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Api
-    }
-
     fn model_id(&self) -> &str {
         self.inner.model_id()
     }
@@ -489,10 +475,6 @@ impl OllamaEmbeddingProvider {
 
 #[async_trait]
 impl EmbeddingProvider for OllamaEmbeddingProvider {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Ollama
-    }
-
     fn model_id(&self) -> &str {
         self.inner.model_id()
     }

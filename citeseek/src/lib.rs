@@ -5,6 +5,7 @@ mod answer;
 mod ai;
 mod api;
 mod arxiv;
+pub mod capabilities;
 mod chat;
 mod collections;
 mod compare;

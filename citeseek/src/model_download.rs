@@ -144,7 +144,7 @@ pub struct ModelManifest {
     pub downloaded_at_unix: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelState {
     /// Files are not on disk or are not verified yet.
@@ -157,7 +157,7 @@ pub enum ModelState {
     Unavailable,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DownloadState {
     Idle,
@@ -169,7 +169,7 @@ pub enum DownloadState {
     Failed,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DownloadProgress {
     pub state: DownloadState,
     pub downloaded_bytes: u64,
@@ -221,7 +221,7 @@ impl DownloadProgress {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Default, schemars::JsonSchema)]
 pub struct OllamaStatus {
     pub running: bool,
     pub url: String,
@@ -230,7 +230,7 @@ pub struct OllamaStatus {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ModelStatus {
     /// `not_downloaded` | `inactive` | `active` | `unavailable`
     pub state: ModelState,
@@ -1039,152 +1039,74 @@ pub async fn set_provider(pool: &SqlitePool, kind: ProviderKind) -> Result<(), A
 }
 
 // ---------------------------------------------------------------------------
-// HTTP API (the UI is built separately and consumes these endpoints)
+// HTTP API (thin adapters delegating to `crate::capabilities::embedding`)
 // ---------------------------------------------------------------------------
 
-async fn status_handler(State(state): State<AppState>) -> Result<Json<ModelStatus>, AppError> {
-    let status = state
-        .models
-        .status(&state.db, state.config.embed_provider, &state.config.ollama_url)
-        .await?;
-    Ok(Json(status))
+use crate::capabilities::embedding::{
+    EmbeddingIndexRebuild, EmbeddingIndexRebuildOutput, EmbeddingModelActivate,
+    EmbeddingModelCancel, EmbeddingModelCancelOutput, EmbeddingModelDelete,
+    EmbeddingModelDownload, EmbeddingOllamaDetect, EmbeddingProviderGet,
+    EmbeddingProviderGetOutput, EmbeddingProviderSet, EmbeddingProviderSetInput,
+    EmbeddingProviderSetOutput, EmbeddingStatus,
+};
+use crate::capabilities::{CapContext, CapError, Capability, EmptyInput};
+
+async fn status_handler(State(state): State<AppState>) -> Result<Json<ModelStatus>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(EmbeddingStatus::run(&ctx, EmptyInput {}).await?))
 }
 
-async fn provider_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let provider = selected_provider(&state.db, state.config.embed_provider).await;
-    Json(serde_json::json!({
-        "provider": provider,
-        "available": ProviderKind::ALL,
-        "platform_supported": platform_supported(),
-    }))
-}
-
-#[derive(Deserialize)]
-struct ProviderInput {
-    provider: String,
-}
-
-async fn sync_index_switch(state: &AppState, kind: ProviderKind) -> Result<(), AppError> {
-    let model = state
-        .embed
-        .resolve_model()
-        .await
-        .unwrap_or_else(|_| state.embed.model().to_string());
-    let target = crate::embeddings::index_identity(kind, &model);
-    index_meta::check_provider_switch(&state.db, &target).await?;
-    Ok(())
+async fn provider_handler(
+    State(state): State<AppState>,
+) -> Result<Json<EmbeddingProviderGetOutput>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(EmbeddingProviderGet::run(&ctx, EmptyInput {}).await?))
 }
 
 async fn set_provider_handler(
     State(state): State<AppState>,
-    Json(input): Json<ProviderInput>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    let kind = ProviderKind::parse(&input.provider).ok_or_else(|| {
-        AppError::BadRequest("provider harus 'native', 'ollama', atau 'api'".to_string())
-    })?;
-    if kind == ProviderKind::Native && !state.models.is_ready().await {
-        return Err(AppError::BadRequest(
-            "model native belum diunduh; unduh model lalu aktifkan terlebih dahulu".to_string(),
-        ));
-    }
-    set_provider(&state.db, kind).await?;
-    sync_index_switch(&state, kind).await?;
-    Ok(Json(serde_json::json!({ "provider": kind })))
+    Json(input): Json<EmbeddingProviderSetInput>,
+) -> Result<Json<EmbeddingProviderSetOutput>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(EmbeddingProviderSet::run(&ctx, input).await?))
 }
 
 async fn start_download_handler(
     State(state): State<AppState>,
-) -> Result<Json<DownloadProgress>, AppError> {
-    state.models.start_download()?;
-    Ok(Json(state.models.progress()))
+) -> Result<Json<DownloadProgress>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(EmbeddingModelDownload::run(&ctx, EmptyInput {}).await?))
 }
 
-async fn cancel_download_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let cancelled = state.models.cancel_download();
-    Json(serde_json::json!({ "cancelled": cancelled }))
+async fn cancel_download_handler(
+    State(state): State<AppState>,
+) -> Result<Json<EmbeddingModelCancelOutput>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(EmbeddingModelCancel::run(&ctx, EmptyInput {}).await?))
 }
 
-async fn activate_handler(State(state): State<AppState>) -> Result<Json<ModelStatus>, AppError> {
-    state.models.activate(&state.db).await?;
-    sync_index_switch(&state, ProviderKind::Native).await?;
-    Ok(Json(
-        state
-            .models
-            .status(&state.db, state.config.embed_provider, &state.config.ollama_url)
-            .await?,
-    ))
+async fn activate_handler(State(state): State<AppState>) -> Result<Json<ModelStatus>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(EmbeddingModelActivate::run(&ctx, EmptyInput {}).await?))
 }
 
-async fn delete_handler(State(state): State<AppState>) -> Result<Json<ModelStatus>, AppError> {
-    let was_native = selected_provider(&state.db, state.config.embed_provider).await == ProviderKind::Native;
-    state.models.delete(&state.db).await?;
-    if was_native {
-        let fallback = selected_provider(&state.db, state.config.embed_provider).await;
-        sync_index_switch(&state, fallback).await?;
-    }
-    Ok(Json(
-        state
-            .models
-            .status(&state.db, state.config.embed_provider, &state.config.ollama_url)
-            .await?,
-    ))
+async fn delete_handler(State(state): State<AppState>) -> Result<Json<ModelStatus>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(EmbeddingModelDelete::run(&ctx, EmptyInput {}).await?))
 }
 
 async fn rebuild_index_handler(
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(
-        "SELECT c.id, COALESCE(NULLIF(p.file_hash, ''), 'paper:' || p.id) AS file_hash, c.text \
-         FROM chunks c JOIN papers p ON p.id = c.paper_id ORDER BY c.id",
-    )
-    .fetch_all(&state.db)
-    .await?;
-
-    sqlx::query("DELETE FROM embeddings")
-        .execute(&state.db)
-        .await?;
-    index_meta::reset(&state.db).await?;
-
-    let mut rebuilt_chunks: usize = 0;
-    for batch in rows.chunks(32) {
-        let texts: Vec<String> = batch.iter().map(|(_, _, text)| text.clone()).collect();
-        let output = state.embed.embed_passages_with_model(&texts).await?;
-        if output.vectors.len() != batch.len() {
-            return Err(AppError::InvalidResponse(format!(
-                "jumlah vektor {} tidak cocok dengan jumlah chunk {}",
-                output.vectors.len(),
-                batch.len()
-            )));
-        }
-        let mut tx = state.db.begin().await?;
-        for ((chunk_id, file_hash, _), vector) in batch.iter().zip(output.vectors.iter()) {
-            let encoded = crate::vector::encode_vector(vector);
-            sqlx::query(
-                "INSERT INTO embeddings (file_hash, model, chunk_id, vector) VALUES (?, ?, ?, ?)",
-            )
-            .bind(file_hash)
-            .bind(&output.model)
-            .bind(chunk_id)
-            .bind(encoded)
-            .execute(&mut *tx)
-            .await?;
-        }
-        tx.commit().await?;
-        rebuilt_chunks += batch.len();
-    }
-
-    let status = state
-        .models
-        .status(&state.db, state.config.embed_provider, &state.config.ollama_url)
-        .await?;
-    Ok(Json(serde_json::json!({
-        "rebuilt_chunks": rebuilt_chunks,
-        "status": status,
-    })))
+) -> Result<Json<EmbeddingIndexRebuildOutput>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(EmbeddingIndexRebuild::run(&ctx, EmptyInput {}).await?))
 }
 
-async fn detect_ollama_handler(State(state): State<AppState>) -> Json<OllamaStatus> {
-    Json(state.models.detect_ollama(&state.config.ollama_url).await)
+async fn detect_ollama_handler(
+    State(state): State<AppState>,
+) -> Result<Json<OllamaStatus>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(EmbeddingOllamaDetect::run(&ctx, EmptyInput {}).await?))
 }
 
 pub fn routes() -> Router<AppState> {

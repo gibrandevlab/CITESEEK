@@ -128,7 +128,7 @@ async fn search_source(
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SearchRequest {
     pub question: String,
     #[serde(default)]

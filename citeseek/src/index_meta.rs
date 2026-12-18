@@ -35,7 +35,7 @@ pub struct IndexIdentity {
     pub dim: usize,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, schemars::JsonSchema)]
 pub struct IndexStatus {
     pub provider: Option<String>,
     pub model_id: Option<String>,

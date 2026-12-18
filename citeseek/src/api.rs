@@ -8,6 +8,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::AppState;
+use crate::capabilities::search::{SearchStart, SearchStartOutput};
+use crate::capabilities::{CapContext, CapError, Capability};
 use crate::chat::{ChatRequest, run_chat_job};
 use crate::collections::{self, UploadFields};
 use crate::compare::{CompareRequest, run_compare_job};
@@ -15,7 +17,7 @@ use crate::errors::AppError;
 use crate::export::{self, ExportFormat};
 use crate::history;
 use crate::models::Paper;
-use crate::search::{SearchEvent, SearchRequest, run_search_job};
+use crate::search::{SearchEvent, SearchRequest};
 use crate::sessions;
 use crate::store;
 use crate::workspace;
@@ -23,19 +25,9 @@ use crate::workspace;
 pub async fn start_search(
     State(state): State<AppState>,
     Json(request): Json<SearchRequest>,
-) -> Result<Json<Value>, AppError> {
-    if request.question.trim().is_empty() {
-        return Err(AppError::BadRequest(
-            "pertanyaan tidak boleh kosong".to_string(),
-        ));
-    }
-    let job_id = store::create_job(&state.db, "search").await?;
-    let worker_state = state.clone();
-    let worker_job_id = job_id.clone();
-    tokio::spawn(async move {
-        run_search_job(worker_state, worker_job_id, request).await;
-    });
-    Ok(Json(json!({ "job_id": job_id })))
+) -> Result<Json<SearchStartOutput>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(SearchStart::run(&ctx, request).await?))
 }
 
 /// Progressive search over Server-Sent Events. The SSE stream is POSTed to

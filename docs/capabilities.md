@@ -1,0 +1,67 @@
+# Inventarisasi Route HTTP & Capability CiteSeek
+
+Dokumen ini memetakan seluruh route HTTP aplikasi ke capability terpusat di `citeseek/src/capabilities/`.
+
+Kategori:
+- `read`: Operasi baca tanpa efek samping mutasi state.
+- `write`: Operasi yang mengubah state atau memulai pekerjaan latar belakang.
+- `destructive`: Operasi penghapusan permanen.
+- `internal-UI-only`: Route khusus antarmuka web (HTML, aset statis, SSE tampilan).
+
+## Daftar Route HTTP
+
+| Path | Method | Capability Diusulkan | Kategori | Status Migrasi |
+| :--- | :--- | :--- | :--- | :--- |
+| `/` | `GET` | — | `internal-UI-only` | internal |
+| `/chat` | `GET` | — | `internal-UI-only` | internal |
+| `/koleksi` | `GET` | — | `internal-UI-only` | internal |
+| `/riwayat` | `GET` | — | `internal-UI-only` | internal |
+| `/pengaturan-ai` | `GET` | — | `internal-UI-only` | internal |
+| `/logo.png` | `GET` | — | `internal-UI-only` | internal |
+| `/static/pdfjs/web/viewer.html` | `GET` | — | `internal-UI-only` | internal |
+| `/static/{*path}` | `GET` | — | `internal-UI-only` | internal |
+| `/api/search/stream` | `POST` | — | `internal-UI-only` (SSE tampilan) | internal |
+| `/api/search` | `POST` | `search.start` | `write` | dimigrasi |
+| `/api/embedding/status` | `GET` | `embedding.status` | `read` | dimigrasi |
+| `/api/embedding/provider` | `GET` | `embedding.provider.get` | `read` | dimigrasi |
+| `/api/embedding/provider` | `PUT` | `embedding.provider.set` | `write` | dimigrasi |
+| `/api/embedding/model/download` | `POST` | `embedding.model.download` | `write` | dimigrasi |
+| `/api/embedding/model/cancel` | `POST` | `embedding.model.cancel` | `write` | dimigrasi |
+| `/api/embedding/model/activate` | `POST` | `embedding.model.activate` | `write` | dimigrasi |
+| `/api/embedding/model` | `DELETE` | `embedding.model.delete` | `destructive` | dimigrasi |
+| `/api/embedding/ollama/detect` | `POST` | `embedding.ollama.detect` | `read` | dimigrasi |
+| `/api/embedding/index/rebuild` | `POST` | `embedding.index.rebuild` | `write` | dimigrasi |
+| `/api/health` | `GET` | `system.health` | `read` | belum dimigrasi |
+| `/api/jobs/{id}` | `GET` | `jobs.get` | `read` | belum dimigrasi |
+| `/api/settings/workspace` | `GET` | `settings.workspace.get` | `read` | belum dimigrasi |
+| `/api/settings/workspace` | `PUT` | `settings.workspace.update` | `write` | belum dimigrasi |
+| `/api/collections` | `GET` | `collections.list` | `read` | belum dimigrasi |
+| `/api/collections` | `POST` | `collections.create` | `write` | belum dimigrasi |
+| `/api/collections/{id}` | `PATCH` | `collections.rename` | `write` | belum dimigrasi |
+| `/api/collections/{id}` | `DELETE` | `collections.delete` | `destructive` | belum dimigrasi |
+| `/api/collections/{id}/papers` | `GET` | `collections.papers.list` | `read` | belum dimigrasi |
+| `/api/collections/{id}/papers` | `POST` | `collections.papers.save` | `write` | belum dimigrasi |
+| `/api/collections/{id}/papers/{paper_id}` | `DELETE` | `collections.papers.remove` | `destructive` | belum dimigrasi |
+| `/api/collections/{id}/upload` | `POST` | `collections.papers.upload` | `write` | belum dimigrasi |
+| `/api/collections/{id}/compare` | `POST` | `collections.compare` | `write` | belum dimigrasi |
+| `/api/chat` | `POST` | `chat.start` | `write` | belum dimigrasi |
+| `/api/history` | `GET` | `history.list` | `read` | belum dimigrasi |
+| `/api/sessions` | `GET` | `sessions.list` | `read` | belum dimigrasi |
+| `/api/sessions/{id}` | `GET` | `sessions.get` | `read` | belum dimigrasi |
+| `/api/sessions/{id}` | `DELETE` | `sessions.delete` | `destructive` | belum dimigrasi |
+| `/api/sessions/{id}` | `PATCH` | `sessions.rename` | `write` | belum dimigrasi |
+| `/api/export/citations` | `GET` | `export.citations` | `read` | belum dimigrasi |
+| `/api/papers/{id}/pdf` | `GET` | `papers.pdf.get` | `read` | belum dimigrasi |
+| `/api/collections/{collection_id}/documents/{doc_id}/pdf` | `GET` | `collections.papers.pdf.get` | `read` | belum dimigrasi |
+| `/api/ai/providers` | `GET` | `ai.providers.list` | `read` | belum dimigrasi |
+| `/api/ai/providers` | `POST` | `ai.providers.create` | `write` | belum dimigrasi |
+| `/api/ai/providers/{id}` | `PATCH` | `ai.providers.update` | `write` | belum dimigrasi |
+| `/api/ai/providers/{id}` | `DELETE` | `ai.providers.delete` | `destructive` | belum dimigrasi |
+| `/api/ai/providers/{id}/keys` | `POST` | `ai.keys.add` | `write` | belum dimigrasi |
+| `/api/ai/keys/{id}` | `PATCH` | `ai.keys.update` | `write` | belum dimigrasi |
+| `/api/ai/keys/{id}` | `DELETE` | `ai.keys.delete` | `destructive` | belum dimigrasi |
+| `/api/ai/test` | `POST` | `ai.test` | `read` | belum dimigrasi |
+
+## Ringkasan Sesi Ini
+- **Total route HTTP**: 49 (9 `internal-UI-only`, 10 dimigrasi ke `capabilities/`, 30 belum dimigrasi).
+- **Arsitektur Registry**: Pendaftaran terpusat melalui satu array/daftar modul di `capabilities::all_entries()` (memakai helper generik `entry::<Cap>()`) dipilih karena paling sederhana, type-safe tanpa dependensi proc-macro/linker tambahan, dan menjamin `all()` serta `invoke()` memakai sumber kebenaran tunggal. Setiap capability wajib menetapkan `expose_mcp` atau `internal` secara eksplisit.
