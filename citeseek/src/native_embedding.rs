@@ -239,6 +239,24 @@ struct Engine {
     pad_token: String,
 }
 
+/// `ort` allows only one environment per process, so it is initialized once
+/// and shared by every engine (and every provider instance) in this process.
+#[cfg(feature = "native-embedding")]
+static ENVIRONMENT: std::sync::OnceLock<Result<ort::environment::Environment, String>> =
+    std::sync::OnceLock::new();
+
+#[cfg(feature = "native-embedding")]
+fn environment() -> Result<&'static ort::environment::Environment, AppError> {
+    ENVIRONMENT
+        .get_or_init(|| {
+            ort::init()
+                .build()
+                .map_err(|err| format!("gagal menginisialisasi ONNX Runtime: {err}"))
+        })
+        .as_ref()
+        .map_err(|message| AppError::Internal(message.clone()))
+}
+
 #[cfg(feature = "native-embedding")]
 fn ort_error(context: &str, err: impl std::fmt::Display) -> AppError {
     AppError::Internal(format!("{context}: {err}"))
@@ -294,9 +312,7 @@ fn load_engine(model_id: &str, max_length: usize) -> Result<Engine, AppError> {
         .id_to_token(pad_id)
         .unwrap_or_else(|| "<pad>".to_string());
 
-    let environment = ort::init()
-        .build()
-        .map_err(|err| ort_error("gagal menginisialisasi ONNX Runtime", err))?;
+    let environment = environment()?;
     let threads = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1)
