@@ -296,6 +296,43 @@ pub async fn reset(pool: &SqlitePool) -> Result<(), AppError> {
     clear_rebuild(pool).await
 }
 
+/// Check whether switching the active embedding provider/model creates a
+/// mismatch with the currently indexed vectors, and mark `needs_rebuild`
+/// accordingly without deleting any vectors automatically.
+pub async fn check_provider_switch(
+    pool: &SqlitePool,
+    target: &IndexIdentity,
+) -> Result<IndexStatus, AppError> {
+    let status = load(pool).await?;
+    if let Some(indexed) = status.identity() {
+        let same_backend = indexed.provider == target.provider
+            && indexed.model_id == target.model_id
+            && indexed.quantization == target.quantization
+            && indexed.revision == target.revision;
+        if same_backend {
+            if status.needs_rebuild {
+                clear_rebuild(pool).await?;
+            }
+        } else {
+            let mut compare_target = target.clone();
+            compare_target.dim = indexed.dim;
+            let reason = describe_difference(&indexed, &compare_target);
+            mark_needs_rebuild(pool, &reason).await?;
+        }
+    } else if let Some((legacy_model, _)) = legacy_row(pool).await? {
+        if target.provider == "native" || legacy_model != target.model_id {
+            let reason = format!(
+                "index lama (model {legacy_model}) berbeda dengan provider aktif {}; index perlu rebuild",
+                target.provider
+            );
+            mark_needs_rebuild(pool, &reason).await?;
+        } else if status.needs_rebuild {
+            clear_rebuild(pool).await?;
+        }
+    }
+    load(pool).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

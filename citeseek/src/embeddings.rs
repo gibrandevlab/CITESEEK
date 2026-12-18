@@ -175,7 +175,7 @@ impl EmbeddingClient {
 /// Identity recorded next to the index. Native vectors carry the pinned ONNX
 /// quantization and revision; HTTP providers do not expose a revision (or the
 /// Ollama model digest) here, so those fields stay empty.
-fn index_identity(kind: ProviderKind, model: &str) -> IndexIdentity {
+pub(crate) fn index_identity(kind: ProviderKind, model: &str) -> IndexIdentity {
     let (quantization, revision) = match kind {
         ProviderKind::Native => {
             let spec = crate::model_download::bge_m3_spec();

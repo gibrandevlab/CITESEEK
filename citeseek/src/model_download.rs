@@ -1064,6 +1064,17 @@ struct ProviderInput {
     provider: String,
 }
 
+async fn sync_index_switch(state: &AppState, kind: ProviderKind) -> Result<(), AppError> {
+    let model = state
+        .embed
+        .resolve_model()
+        .await
+        .unwrap_or_else(|_| state.embed.model().to_string());
+    let target = crate::embeddings::index_identity(kind, &model);
+    index_meta::check_provider_switch(&state.db, &target).await?;
+    Ok(())
+}
+
 async fn set_provider_handler(
     State(state): State<AppState>,
     Json(input): Json<ProviderInput>,
@@ -1077,6 +1088,7 @@ async fn set_provider_handler(
         ));
     }
     set_provider(&state.db, kind).await?;
+    sync_index_switch(&state, kind).await?;
     Ok(Json(serde_json::json!({ "provider": kind })))
 }
 
@@ -1094,6 +1106,7 @@ async fn cancel_download_handler(State(state): State<AppState>) -> Json<serde_js
 
 async fn activate_handler(State(state): State<AppState>) -> Result<Json<ModelStatus>, AppError> {
     state.models.activate(&state.db).await?;
+    sync_index_switch(&state, ProviderKind::Native).await?;
     Ok(Json(
         state
             .models
@@ -1103,13 +1116,71 @@ async fn activate_handler(State(state): State<AppState>) -> Result<Json<ModelSta
 }
 
 async fn delete_handler(State(state): State<AppState>) -> Result<Json<ModelStatus>, AppError> {
+    let was_native = selected_provider(&state.db, state.config.embed_provider).await == ProviderKind::Native;
     state.models.delete(&state.db).await?;
+    if was_native {
+        let fallback = selected_provider(&state.db, state.config.embed_provider).await;
+        sync_index_switch(&state, fallback).await?;
+    }
     Ok(Json(
         state
             .models
             .status(&state.db, state.config.embed_provider, &state.config.ollama_url)
             .await?,
     ))
+}
+
+async fn rebuild_index_handler(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT c.id, COALESCE(NULLIF(p.file_hash, ''), 'paper:' || p.id) AS file_hash, c.text \
+         FROM chunks c JOIN papers p ON p.id = c.paper_id ORDER BY c.id",
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    sqlx::query("DELETE FROM embeddings")
+        .execute(&state.db)
+        .await?;
+    index_meta::reset(&state.db).await?;
+
+    let mut rebuilt_chunks: usize = 0;
+    for batch in rows.chunks(32) {
+        let texts: Vec<String> = batch.iter().map(|(_, _, text)| text.clone()).collect();
+        let output = state.embed.embed_passages_with_model(&texts).await?;
+        if output.vectors.len() != batch.len() {
+            return Err(AppError::InvalidResponse(format!(
+                "jumlah vektor {} tidak cocok dengan jumlah chunk {}",
+                output.vectors.len(),
+                batch.len()
+            )));
+        }
+        let mut tx = state.db.begin().await?;
+        for ((chunk_id, file_hash, _), vector) in batch.iter().zip(output.vectors.iter()) {
+            let encoded = crate::vector::encode_vector(vector);
+            sqlx::query(
+                "INSERT INTO embeddings (file_hash, model, chunk_id, vector) VALUES (?, ?, ?, ?)",
+            )
+            .bind(file_hash)
+            .bind(&output.model)
+            .bind(chunk_id)
+            .bind(encoded)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        rebuilt_chunks += batch.len();
+    }
+
+    let status = state
+        .models
+        .status(&state.db, state.config.embed_provider, &state.config.ollama_url)
+        .await?;
+    Ok(Json(serde_json::json!({
+        "rebuilt_chunks": rebuilt_chunks,
+        "status": status,
+    })))
 }
 
 async fn detect_ollama_handler(State(state): State<AppState>) -> Json<OllamaStatus> {
@@ -1128,6 +1199,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/embedding/model/activate", post(activate_handler))
         .route("/api/embedding/model", axum::routing::delete(delete_handler))
         .route("/api/embedding/ollama/detect", post(detect_ollama_handler))
+        .route("/api/embedding/index/rebuild", post(rebuild_index_handler))
 }
 
 #[cfg(test)]

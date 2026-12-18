@@ -333,6 +333,92 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
   font-size: 0.9rem;
   text-align: center;
 }
+.local-embed-card { margin-bottom: 1.5rem; }
+.local-embed-card[hidden] { display: none; }
+.local-embed-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+}
+.status-pill[hidden] { display: none; }
+.status-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.progress-wrap {
+  width: 100%;
+  height: 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 8px 0;
+}
+.progress-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+.meta-list {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 12px;
+  font-size: 0.88rem;
+}
+.meta-item { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.meta-item strong { min-width: 110px; color: var(--muted); font-weight: 500; }
+.warn-box {
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warning);
+  border-radius: 8px;
+  font-size: 0.88rem;
+}
+.warn-box[hidden] { display: none; }
+.err-box {
+  margin-top: 10px;
+  margin-bottom: 10px;
+  padding: 10px 14px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--danger);
+  border-radius: 8px;
+  font-size: 0.88rem;
+}
+.ollama-box {
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.88rem;
+}
+.ollama-box[hidden] { display: none; }
+.danger-btn {
+  padding: 7px 12px;
+  background: var(--surface);
+  border: 1px solid var(--danger);
+  border-radius: 9px;
+  color: var(--danger);
+  font-size: 0.85rem;
+}
+.danger-btn:hover { background: var(--surface-hover); }
 @media (max-width: 700px) { .form-grid { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -404,6 +490,19 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
       <button type="button" role="tab" id="embedding-tab" aria-selected="false" data-role="embedding">Model Embedding (Pencarian)</button>
     </div>
     <p class="muted">Pencarian lintas bahasa (EN + ID) membutuhkan model embedding multibahasa; pilih model yang didukung provider Anda.</p>
+
+    <section id="local-embedding-card" class="panel local-embed-card" hidden aria-label="Model embedding lokal">
+      <div class="local-embed-head">
+        <div>
+          <h2 style="margin: 0;">Model embedding lokal (tanpa Ollama)</h2>
+          <p class="muted" style="margin: 4px 0 0;">Model multibahasa <code>bge-m3</code> (ONNX int8, ~560 MB) berjalan langsung di perangkat Anda.</p>
+        </div>
+        <span id="local-embed-badge" class="status-pill" hidden></span>
+      </div>
+      <div id="local-embed-body" style="margin-top: 12px;"></div>
+      <div id="local-embed-ollama" class="ollama-box" hidden></div>
+      <div id="local-embed-rebuild" class="warn-box" hidden></div>
+    </section>
 
     <section>
       <h2 id="form-title">Tambah provider LLM</h2>
@@ -511,25 +610,380 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
       return element;
     }
 
-    async function loadRole(role) {
-      activeRole = role;
-      errorEl.textContent = "";
-      document.getElementById("form-title").textContent = `Tambah provider ${roleNames[role]}`;
-      document.getElementById("role-label").value = roleNames[role];
-      const data = await request(`/api/ai/providers?role=${role}`);
+    const localEmbedCard = document.getElementById("local-embedding-card");
+    const localEmbedBadge = document.getElementById("local-embed-badge");
+    const localEmbedBody = document.getElementById("local-embed-body");
+    const localEmbedOllama = document.getElementById("local-embed-ollama");
+    const localEmbedRebuild = document.getElementById("local-embed-rebuild");
+    let embeddingStatus = null;
+    let embeddingProvidersCache = [];
+    let downloadPollTimer = null;
+    let autoActivatePending = false;
+    let rebuildMessage = "";
+
+    function stopDownloadPolling() {
+      if (downloadPollTimer) {
+        clearTimeout(downloadPollTimer);
+        downloadPollTimer = null;
+      }
+    }
+
+    function scheduleDownloadPolling() {
+      stopDownloadPolling();
+      downloadPollTimer = setTimeout(async () => {
+        try {
+          await refreshEmbeddingStatus();
+        } catch (error) {
+          errorEl.textContent = error.message;
+        }
+      }, 600);
+    }
+
+    function formatFolder(filePath) {
+      if (!filePath) return "-";
+      const normalized = filePath.replace(/\\/g, "/");
+      const marker = "/onnx/";
+      const idx = normalized.lastIndexOf(marker);
+      if (idx > 0) return filePath.slice(0, idx);
+      const lastSlash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+      return lastSlash > 0 ? filePath.slice(0, lastSlash) : filePath;
+    }
+
+    function formatMb(bytes) {
+      if (typeof bytes !== "number" || !Number.isFinite(bytes)) return "-";
+      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    async function refreshEmbeddingStatus() {
+      embeddingStatus = await request("/api/embedding/status");
+      const dlState = embeddingStatus.download && embeddingStatus.download.state;
+      const isDownloading = dlState === "fetching" || dlState === "downloading" || dlState === "verifying";
+
+      if (autoActivatePending && embeddingStatus.state === "inactive") {
+        autoActivatePending = false;
+        stopDownloadPolling();
+        embeddingStatus = await request("/api/embedding/model/activate", { method: "POST" });
+        if (activeRole === "embedding") {
+          await loadRole("embedding");
+          return;
+        }
+      }
+
+      if (isDownloading) {
+        scheduleDownloadPolling();
+      } else {
+        stopDownloadPolling();
+      }
+
+      if (activeRole === "embedding") {
+        renderLocalEmbeddingCard();
+        renderEmbeddingProvidersList();
+      }
+    }
+
+    function renderLocalEmbeddingCard() {
+      if (activeRole !== "embedding" || !embeddingStatus) {
+        localEmbedCard.hidden = true;
+        return;
+      }
+      localEmbedCard.hidden = false;
+      localEmbedBody.replaceChildren();
+      localEmbedOllama.replaceChildren();
+      localEmbedOllama.hidden = true;
+      localEmbedRebuild.replaceChildren();
+      localEmbedRebuild.hidden = true;
+
+      const st = embeddingStatus;
+      const dl = st.download || {};
+      const dlState = dl.state || "idle";
+      const isDownloading = dlState === "fetching" || dlState === "downloading" || dlState === "verifying";
+
+      if (st.state === "active") {
+        localEmbedBadge.hidden = false;
+        localEmbedBadge.className = "status-pill active";
+        localEmbedBadge.textContent = "Aktif";
+      } else if (st.state === "inactive") {
+        localEmbedBadge.hidden = false;
+        localEmbedBadge.className = "status-pill";
+        localEmbedBadge.textContent = "Terunduh (nonaktif)";
+      } else if (st.state === "unavailable") {
+        localEmbedBadge.hidden = false;
+        localEmbedBadge.className = "status-pill";
+        localEmbedBadge.textContent = "Tidak didukung";
+      } else {
+        localEmbedBadge.hidden = true;
+      }
+
+      if (st.state === "unavailable") {
+        const note = document.createElement("p");
+        note.className = "muted";
+        note.style.margin = "0";
+        note.textContent = "Model embedding lokal bawaan tidak tersedia untuk platform ini. Gunakan Ollama lokal atau tambahkan provider API di bawah.";
+        localEmbedBody.append(note);
+      } else if (isDownloading) {
+        const msg = document.createElement("p");
+        msg.style.margin = "0";
+        msg.textContent = dl.message || "Mengunduh model embedding...";
+
+        const barWrap = document.createElement("div");
+        barWrap.className = "progress-wrap";
+        const barFill = document.createElement("div");
+        barFill.className = "progress-fill";
+        const pct = typeof dl.percent === "number" ? Math.max(0, Math.min(100, dl.percent)) : 0;
+        barFill.style.width = `${pct.toFixed(1)}%`;
+        barWrap.append(barFill);
+
+        const stats = document.createElement("p");
+        stats.className = "muted";
+        stats.style.margin = "0 0 10px";
+        const pctLabel = typeof dl.percent === "number" ? `${dl.percent.toFixed(1)}%` : "Menghitung...";
+        const dlMb = typeof dl.downloaded_mb === "number" ? dl.downloaded_mb.toFixed(1) : "0.0";
+        const totalMb = typeof dl.total_mb === "number" ? ` / ${dl.total_mb.toFixed(1)} MB` : " MB";
+        stats.textContent = `${pctLabel} · ${dlMb}${totalMb}`;
+
+        const cancelBtn = button("Batal", async () => {
+          cancelBtn.disabled = true;
+          autoActivatePending = false;
+          try {
+            await request("/api/embedding/model/cancel", { method: "POST" });
+            await refreshEmbeddingStatus();
+          } catch (error) {
+            errorEl.textContent = error.message;
+            cancelBtn.disabled = false;
+          }
+        });
+        localEmbedBody.append(msg, barWrap, stats, cancelBtn);
+      } else if (st.state === "not_downloaded") {
+        if (dlState === "failed" && dl.error) {
+          const errBox = document.createElement("div");
+          errBox.className = "err-box";
+          errBox.textContent = `Gagal mengunduh: ${dl.error}`;
+          localEmbedBody.append(errBox);
+        }
+        const dlBtn = button("Download model embedding", async () => {
+          dlBtn.disabled = true;
+          errorEl.textContent = "";
+          rebuildMessage = "";
+          autoActivatePending = true;
+          try {
+            await request("/api/embedding/model/download", { method: "POST" });
+            await refreshEmbeddingStatus();
+          } catch (error) {
+            autoActivatePending = false;
+            errorEl.textContent = error.message;
+            dlBtn.disabled = false;
+          }
+        }, "primary");
+        localEmbedBody.append(dlBtn);
+      } else if (st.state === "inactive") {
+        const activateBtn = button("Aktifkan model embedding lokal", async () => {
+          activateBtn.disabled = true;
+          errorEl.textContent = "";
+          rebuildMessage = "";
+          try {
+            await request("/api/embedding/model/activate", { method: "POST" });
+            await loadRole("embedding");
+          } catch (error) {
+            errorEl.textContent = error.message;
+            activateBtn.disabled = false;
+          }
+        }, "primary");
+        localEmbedBody.append(activateBtn);
+      } else if (st.state === "active") {
+        const meta = document.createElement("div");
+        meta.className = "meta-list";
+
+        const rowStatus = document.createElement("div");
+        rowStatus.className = "meta-item";
+        rowStatus.innerHTML = "<strong>Status</strong><span>Aktif · Native (bge-m3 lokal, ONNX int8)</span>";
+
+        const rowSize = document.createElement("div");
+        rowSize.className = "meta-item";
+        const sizeLabel = document.createElement("strong");
+        sizeLabel.textContent = "Ukuran";
+        const sizeVal = document.createElement("span");
+        sizeVal.textContent = formatMb(st.size_bytes);
+        rowSize.append(sizeLabel, sizeVal);
+
+        const rowFolder = document.createElement("div");
+        rowFolder.className = "meta-item";
+        const folderLabel = document.createElement("strong");
+        folderLabel.textContent = "Lokasi folder";
+        const folderCode = document.createElement("code");
+        folderCode.textContent = formatFolder(st.file_path);
+        rowFolder.append(folderLabel, folderCode);
+
+        meta.append(rowStatus, rowSize, rowFolder);
+
+        const delBtn = button("Hapus model", async () => {
+          delBtn.disabled = true;
+          errorEl.textContent = "";
+          rebuildMessage = "";
+          try {
+            await request("/api/embedding/model", { method: "DELETE" });
+            await loadRole("embedding");
+          } catch (error) {
+            errorEl.textContent = error.message;
+            delBtn.disabled = false;
+          }
+        }, "danger-btn");
+        localEmbedBody.append(meta, delBtn);
+      }
+
+      if (st.ollama && st.ollama.running && st.ollama.has_bge_m3) {
+        localEmbedOllama.hidden = false;
+        const info = document.createElement("span");
+        info.textContent = st.provider === "ollama"
+          ? "Ollama lokal aktif dengan model bge-m3."
+          : "Ollama lokal terdeteksi memiliki model bge-m3.";
+        const useOllamaBtn = button(
+          st.provider === "ollama" ? "Ollama Aktif" : "Pakai Ollama",
+          async () => {
+            useOllamaBtn.disabled = true;
+            errorEl.textContent = "";
+            rebuildMessage = "";
+            try {
+              await request("/api/embedding/provider", {
+                method: "PUT",
+                body: JSON.stringify({ provider: "ollama" })
+              });
+              await loadRole("embedding");
+            } catch (error) {
+              errorEl.textContent = error.message;
+              useOllamaBtn.disabled = false;
+            }
+          },
+          st.provider === "ollama" ? "secondary" : "secondary"
+        );
+        if (st.provider === "ollama") useOllamaBtn.disabled = true;
+        localEmbedOllama.append(info, useOllamaBtn);
+      }
+
+      if (st.index && st.index.needs_rebuild) {
+        localEmbedRebuild.hidden = false;
+        const title = document.createElement("strong");
+        title.textContent = "Index pencarian perlu dibangun ulang";
+        const reason = document.createElement("p");
+        reason.className = "muted";
+        reason.style.margin = "4px 0 10px";
+        reason.textContent = st.index.reason || "Provider atau model embedding berubah. Jalankan rebuild agar hasil pencarian tetap akurat.";
+        const rebuildBtn = button("Rebuild Index", async () => {
+          rebuildBtn.disabled = true;
+          rebuildBtn.textContent = "Membangun ulang index...";
+          errorEl.textContent = "";
+          try {
+            const res = await request("/api/embedding/index/rebuild", { method: "POST" });
+            rebuildMessage = `Index berhasil dibangun ulang (${res.rebuilt_chunks || 0} chunk).`;
+            await refreshEmbeddingStatus();
+          } catch (error) {
+            errorEl.textContent = error.message;
+            rebuildBtn.disabled = false;
+            rebuildBtn.textContent = "Rebuild Index";
+          }
+        }, "primary");
+        localEmbedRebuild.append(title, reason, rebuildBtn);
+      } else if (rebuildMessage) {
+        localEmbedRebuild.hidden = false;
+        localEmbedRebuild.style.borderLeftColor = "var(--accent)";
+        const okMsg = document.createElement("span");
+        okMsg.textContent = rebuildMessage;
+        localEmbedRebuild.append(okMsg);
+      }
+    }
+
+    function renderNativeSavedProvider() {
+      const card = document.createElement("article");
+      card.className = "provider";
+      const head = document.createElement("div");
+      head.className = "provider-head";
+      const title = document.createElement("h3");
+      title.textContent = "Native (bge-m3 lokal)";
+      const status = document.createElement("label");
+      status.className = "row";
+      const enabled = document.createElement("input");
+      enabled.type = "checkbox";
+      enabled.checked = embeddingStatus.provider === "native";
+      enabled.addEventListener("change", async () => {
+        try {
+          if (enabled.checked) {
+            await request("/api/embedding/model/activate", { method: "POST" });
+          } else {
+            await request("/api/embedding/provider", {
+              method: "PUT",
+              body: JSON.stringify({ provider: "api" })
+            });
+          }
+          await loadRole("embedding");
+        } catch (error) {
+          errorEl.textContent = error.message;
+          enabled.checked = !enabled.checked;
+        }
+      });
+      status.append(enabled, document.createTextNode("Aktif"));
+      head.append(title, status);
+      const detail = document.createElement("p");
+      detail.className = "muted";
+      detail.style.margin = "4px 0 0";
+      detail.textContent = `ONNX int8 lokal · Model: ${embeddingStatus.model_id} · ${formatMb(embeddingStatus.size_bytes)}`;
+      card.append(head, detail);
+      return card;
+    }
+
+    function renderEmbeddingProvidersList() {
       providersEl.replaceChildren();
-      for (const provider of data.providers) providersEl.append(renderProvider(provider));
-      const configurations = await Promise.all(["llm", "embedding"].map(async current => {
-        const result = await request(`/api/ai/providers?role=${current}`);
-        return result.providers.some(item => item.is_enabled && (item.keys.some(key => key.is_active) || item.keys.length === 0));
-      }));
-      banner.hidden = configurations.every(Boolean);
-      if (data.providers.length === 0) {
+      const showNative = embeddingStatus && (embeddingStatus.state === "active" || embeddingStatus.state === "inactive");
+      if (showNative) {
+        providersEl.append(renderNativeSavedProvider());
+      }
+      for (const provider of embeddingProvidersCache) {
+        providersEl.append(renderProvider(provider));
+      }
+      if (!showNative && embeddingProvidersCache.length === 0) {
         const empty = document.createElement("p");
         empty.className = "empty";
         empty.textContent = "Belum ada provider untuk jenis model ini.";
         providersEl.append(empty);
       }
+    }
+
+    async function loadRole(role) {
+      activeRole = role;
+      errorEl.textContent = "";
+      document.getElementById("form-title").textContent = `Tambah provider ${roleNames[role]}`;
+      document.getElementById("role-label").value = roleNames[role];
+      const [data, embStatus] = await Promise.all([
+        request(`/api/ai/providers?role=${role}`),
+        request("/api/embedding/status").catch(() => null)
+      ]);
+      if (embStatus) embeddingStatus = embStatus;
+      renderLocalEmbeddingCard();
+      if (role === "embedding") {
+        embeddingProvidersCache = data.providers;
+        renderEmbeddingProvidersList();
+        const dlState = embeddingStatus && embeddingStatus.download && embeddingStatus.download.state;
+        if (dlState === "fetching" || dlState === "downloading" || dlState === "verifying") {
+          scheduleDownloadPolling();
+        }
+      } else {
+        stopDownloadPolling();
+        providersEl.replaceChildren();
+        for (const provider of data.providers) providersEl.append(renderProvider(provider));
+        if (data.providers.length === 0) {
+          const empty = document.createElement("p");
+          empty.className = "empty";
+          empty.textContent = "Belum ada provider untuk jenis model ini.";
+          providersEl.append(empty);
+        }
+      }
+      const configurations = await Promise.all(["llm", "embedding"].map(async current => {
+        if (current === "embedding" && embeddingStatus) {
+          if (embeddingStatus.provider === "native" && embeddingStatus.active) return true;
+          if (embeddingStatus.provider === "ollama" && embeddingStatus.ollama && embeddingStatus.ollama.running && embeddingStatus.ollama.has_bge_m3) return true;
+        }
+        const result = await request(`/api/ai/providers?role=${current}`);
+        return result.providers.some(item => item.is_enabled && (item.keys.some(key => key.is_active) || item.keys.length === 0));
+      }));
+      banner.hidden = configurations.every(Boolean);
     }
 
     function renderProvider(provider) {
@@ -543,10 +997,22 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
       status.className = "row";
       const enabled = document.createElement("input");
       enabled.type = "checkbox";
-      enabled.checked = provider.is_enabled;
+      const isEmbeddingNonApi = provider.role === "embedding" && embeddingStatus && embeddingStatus.provider !== "api";
+      enabled.checked = isEmbeddingNonApi ? false : provider.is_enabled;
       enabled.addEventListener("change", async () => {
-        try { await request(`/api/ai/providers/${provider.id}`, { method: "PATCH", body: JSON.stringify({ is_enabled: enabled.checked }) }); await loadRole(activeRole); }
-        catch (error) { errorEl.textContent = error.message; }
+        try {
+          if (provider.role === "embedding" && enabled.checked) {
+            const others = embeddingProvidersCache.filter(item => item.id !== provider.id && item.is_enabled);
+            for (const other of others) {
+              await request(`/api/ai/providers/${other.id}`, { method: "PATCH", body: JSON.stringify({ is_enabled: false }) });
+            }
+            await request(`/api/ai/providers/${provider.id}`, { method: "PATCH", body: JSON.stringify({ is_enabled: true }) });
+            await request("/api/embedding/provider", { method: "PUT", body: JSON.stringify({ provider: "api" }) });
+          } else {
+            await request(`/api/ai/providers/${provider.id}`, { method: "PATCH", body: JSON.stringify({ is_enabled: enabled.checked }) });
+          }
+          await loadRole(activeRole);
+        } catch (error) { errorEl.textContent = error.message; enabled.checked = !enabled.checked; }
       });
       status.append(enabled, document.createTextNode("Aktif"));
       head.append(title, status);
@@ -775,6 +1241,12 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
             is_enabled: true
           })
         });
+        if (activeRole === "embedding") {
+          for (const other of embeddingProvidersCache.filter(item => item.is_enabled)) {
+            await request(`/api/ai/providers/${other.id}`, { method: "PATCH", body: JSON.stringify({ is_enabled: false }) });
+          }
+          await request("/api/embedding/provider", { method: "PUT", body: JSON.stringify({ provider: "api" }) });
+        }
         form.reset();
         await loadRole(activeRole);
       } catch (error) { errorEl.textContent = error.message; }
