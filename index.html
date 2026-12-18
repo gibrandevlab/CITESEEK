@@ -869,7 +869,7 @@
       </div>
       <div class="nav-actions">
         <a class="pill-btn pill-ghost" href="https://github.com/gibrandevlab/CITESEEK">GitHub</a>
-        <a class="pill-btn pill-solid js-download-trigger" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.2.0/CiteSeek_1.2.0_x64-setup.exe">Unduh v1.2.0 ↗</a>
+        <a class="pill-btn pill-solid js-download-trigger" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v2.0.0/CiteSeek_2.0.0_x64-setup.exe">Unduh v2.0.0 ↗</a>
       </div>
     </div>
   </header>
@@ -885,17 +885,17 @@
         </p>
 
         <div class="hero-cta">
-          <a class="pill-btn pill-solid js-download-trigger" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.2.0/CiteSeek_1.2.0_x64-setup.exe">
+          <a class="pill-btn pill-solid js-download-trigger" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v2.0.0/CiteSeek_2.0.0_x64-setup.exe">
             <svg class="os-icon" aria-hidden="true"><use href="#i-windows"/></svg>
-            Download untuk Windows (v1.2.0)
+            Download untuk Windows (v2.0.0)
           </a>
-          <a class="pill-btn pill-solid" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.2.0/CiteSeek_1.2.0_aarch64.dmg">
+          <a class="pill-btn pill-solid" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v2.0.0/CiteSeek_2.0.0_aarch64.dmg">
             <svg class="os-icon" aria-hidden="true"><use href="#i-apple"/></svg>
-            Download untuk macOS (v1.2.0)
+            Download untuk macOS (v2.0.0)
           </a>
-          <a class="pill-btn pill-ghost" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.2.0/citeseek-v1.2.0-linux-x86_64">
+          <a class="pill-btn pill-ghost" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v2.0.0/citeseek-v2.0.0-linux-x86_64">
             <svg class="os-icon" aria-hidden="true"><use href="#i-linux"/></svg>
-            Download untuk Linux (v1.2.0)
+            Download untuk Linux (v2.0.0)
           </a>
           <a class="pill-btn pill-ghost" href="https://github.com/gibrandevlab/CITESEEK">
             Source Code
@@ -1034,7 +1034,7 @@
       <button type="button" class="dl-close" id="dl-close" aria-label="Tutup panduan">✕</button>
       <div class="dl-badge">
         <span class="dl-pulse" aria-hidden="true"></span>
-        <span>Mengunduh CiteSeek v1.2.0 · Windows x64</span>
+        <span>Mengunduh CiteSeek v2.0.0 · Windows x64</span>
       </div>
       <h2 id="dl-title">Simpan &amp; jalankan CiteSeek</h2>
       <p class="dl-lead">
@@ -1081,7 +1081,7 @@
       </p>
 
       <div class="dl-footer">
-        <a class="dl-retry" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v1.2.0/CiteSeek_1.2.0_x64-setup.exe">Unduhan belum mulai? Klik di sini</a>
+        <a class="dl-retry" href="https://github.com/gibrandevlab/CITESEEK/releases/download/v2.0.0/CiteSeek_2.0.0_x64-setup.exe">Unduhan belum mulai? Klik di sini</a>
         <button type="button" class="pill-btn pill-solid" id="dl-done">Mengerti</button>
       </div>
     </div>
@@ -1089,6 +1089,55 @@
 
   <script>
     (function () {
+      /* ---------- Versi dinamis: ikuti rilis terbaru di GitHub ---------- */
+      const RELEASE_API = "https://api.github.com/repos/gibrandevlab/CITESEEK/releases/latest";
+
+      function applyReleaseVersion(tag) {
+        const version = tag.replace(/^v/, "");
+        document.querySelectorAll('a[href*="/releases/download/"]').forEach(function (link) {
+          const href = link.getAttribute("href");
+          link.setAttribute(
+            "href",
+            href
+              .replace(/\/download\/v[^/]+\//, "/download/" + tag + "/")
+              .replace(/\/CiteSeek_[^/]+_x64-setup\.exe$/, "/CiteSeek_" + version + "_x64-setup.exe")
+              .replace(/\/CiteSeek_[^/]+_aarch64\.dmg$/, "/CiteSeek_" + version + "_aarch64.dmg")
+              .replace(/\/citeseek-v[^-]+-linux-x86_64$/, "/citeseek-v" + version + "-linux-x86_64")
+          );
+        });
+
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+          acceptNode: function (node) {
+            const parent = node.parentNode;
+            if (!parent || /^(SCRIPT|STYLE)$/.test(parent.nodeName)) {
+              return NodeFilter.FILTER_REJECT;
+            }
+            return /\bv\d+\.\d+\.\d+\b/.test(node.nodeValue)
+              ? NodeFilter.FILTER_ACCEPT
+              : NodeFilter.FILTER_SKIP;
+          },
+        });
+        while (walker.nextNode()) {
+          walker.currentNode.nodeValue = walker.currentNode.nodeValue.replace(
+            /\bv\d+\.\d+\.\d+\b/g,
+            tag
+          );
+        }
+      }
+
+      fetch(RELEASE_API, { cache: "no-store" })
+        .then(function (response) {
+          return response.ok ? response.json() : null;
+        })
+        .then(function (release) {
+          if (release && !release.prerelease && /^v\d+\.\d+\.\d+$/.test(release.tag_name || "")) {
+            applyReleaseVersion(release.tag_name);
+          }
+        })
+        .catch(function () {
+          /* Biarkan tautan statis v2.0.0 sebagai cadangan. */
+        });
+
       /* ---------- Modal unduhan ---------- */
       const modal = document.getElementById("dl-modal");
       const closeBtn = document.getElementById("dl-close");
@@ -1170,4 +1219,4 @@
     })();
   </script>
 </body>
-</html>f
+</html>

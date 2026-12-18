@@ -509,7 +509,7 @@ section { margin-top: 1.25rem; }
   <main class="page">
     <header class="search-head">
       <h1>CiteSeek</h1>
-      <p class="tagline">Uji argumenmu dengan bukti artikel ilmiah.<span class="version">v1.1.1</span></p>
+      <p class="tagline">Uji argumenmu dengan bukti artikel ilmiah.<span class="version">v2.0.0</span></p>
     </header>
     <form id="search-form" class="composer">
       <label class="sr-only" for="question">Pertanyaan atau argumen</label>
@@ -1356,6 +1356,18 @@ section { margin-top: 1.25rem; }
     loadCollections().catch((err) => {
       errorEl.textContent = err instanceof Error ? err.message : String(err);
     });
+
+    fetch("/api/health")
+      .then((response) => (response.ok ? response.json() : null))
+      .then((health) => {
+        if (health && typeof health.version === "string" && health.version) {
+          const versionEl = document.querySelector(".tagline .version");
+          if (versionEl) versionEl.textContent = "v" + health.version;
+        }
+      })
+      .catch(() => {
+        /* Biarkan versi statis v2.0.0 sebagai cadangan. */
+      });
 
     const deepLinkSession = new URLSearchParams(window.location.search).get("s");
     if (deepLinkSession) openSessionById(deepLinkSession);

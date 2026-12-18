@@ -8,6 +8,7 @@ use super::{CapContext, CapError, Capability, EmptyInput};
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SystemHealthOutput {
     pub status: String,
+    pub version: String,
 }
 
 pub struct SystemHealth;
@@ -27,6 +28,7 @@ impl Capability for SystemHealth {
     async fn run(_ctx: &CapContext, _input: Self::Input) -> Result<Self::Output, CapError> {
         Ok(SystemHealthOutput {
             status: "ok".to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
         })
     }
 }
