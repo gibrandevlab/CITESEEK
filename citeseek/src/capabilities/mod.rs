@@ -7,8 +7,18 @@
 //! `run` implementation. HTTP handlers (and future MCP adapters) call into this
 //! registry instead of duplicating business logic.
 
+pub mod ai;
+pub mod chat;
+pub mod collections;
 pub mod embedding;
+pub mod export;
+pub mod history;
+pub mod jobs;
+pub mod papers;
 pub mod search;
+pub mod sessions;
+pub mod settings;
+pub mod system;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -204,6 +214,36 @@ fn registry() -> Vec<RegisteredCapability> {
         entry::<embedding::EmbeddingModelDelete>(),
         entry::<embedding::EmbeddingOllamaDetect>(),
         entry::<embedding::EmbeddingIndexRebuild>(),
+        entry::<system::SystemHealth>(),
+        entry::<jobs::JobsGet>(),
+        entry::<settings::SettingsWorkspaceGet>(),
+        entry::<settings::SettingsWorkspaceUpdate>(),
+        entry::<collections::CollectionsList>(),
+        entry::<collections::CollectionsCreate>(),
+        entry::<collections::CollectionsRename>(),
+        entry::<collections::CollectionsDelete>(),
+        entry::<collections::CollectionsPapersList>(),
+        entry::<collections::CollectionsPapersSave>(),
+        entry::<collections::CollectionsPapersRemove>(),
+        entry::<collections::CollectionsPapersUpload>(),
+        entry::<collections::CollectionsCompare>(),
+        entry::<chat::ChatStart>(),
+        entry::<history::HistoryList>(),
+        entry::<sessions::SessionsList>(),
+        entry::<sessions::SessionsGet>(),
+        entry::<sessions::SessionsDelete>(),
+        entry::<sessions::SessionsRename>(),
+        entry::<export::ExportCitations>(),
+        entry::<papers::PapersPdfGet>(),
+        entry::<papers::CollectionsPapersPdfGet>(),
+        entry::<ai::AiProvidersList>(),
+        entry::<ai::AiProvidersCreate>(),
+        entry::<ai::AiProvidersUpdate>(),
+        entry::<ai::AiProvidersDelete>(),
+        entry::<ai::AiKeysAdd>(),
+        entry::<ai::AiKeysUpdate>(),
+        entry::<ai::AiKeysDelete>(),
+        entry::<ai::AiTest>(),
     ]
 }
 

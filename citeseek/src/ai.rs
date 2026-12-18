@@ -2,11 +2,19 @@
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::{Json, Router, routing::get};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Row, SqlitePool};
 
 use crate::AppState;
+use crate::capabilities::ai::{
+    AiCreatedIdOutput, AiDeletedOutput, AiKeysAdd, AiKeysAddInput, AiKeysDelete,
+    AiKeysDeleteInput, AiKeysUpdate, AiKeysUpdateInput, AiProvidersCreate, AiProvidersDelete,
+    AiProvidersDeleteInput, AiProvidersList, AiProvidersListInput, AiProvidersListOutput,
+    AiProvidersUpdate, AiProvidersUpdateInput, AiTest, AiUpdatedOutput,
+};
+use crate::capabilities::{CapContext, CapError, Capability};
 use crate::errors::AppError;
 use crate::provider_options::{self, RawOptions};
 
@@ -26,7 +34,7 @@ pub struct RoleQuery {
     role: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ProviderInput {
     pub role: String,
     pub provider_name: String,
@@ -68,41 +76,41 @@ pub struct KeyPatch {
     pub is_active: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct TestConnectionInput {
     pub provider_id: i64,
     pub key_id: Option<i64>,
 }
 
-#[derive(Debug, Serialize)]
-struct ProviderResponse {
-    id: i64,
-    role: String,
-    provider_name: String,
-    base_url: String,
-    model_name: String,
-    is_enabled: bool,
-    keys: Vec<KeyResponse>,
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ProviderResponse {
+    pub id: i64,
+    pub role: String,
+    pub provider_name: String,
+    pub base_url: String,
+    pub model_name: String,
+    pub is_enabled: bool,
+    pub keys: Vec<KeyResponse>,
     /// `{ defaults, effective, overridden }` for this provider's role.
-    options: Value,
+    pub options: Value,
     /// Detected embedding dimension (read-only), `null` until first response.
-    dimension: Option<i64>,
+    pub dimension: Option<i64>,
 }
 
-#[derive(Debug, Serialize)]
-struct KeyResponse {
-    id: i64,
-    key_label: String,
-    has_api_key: bool,
-    is_active: bool,
-    last_used_at: Option<String>,
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct KeyResponse {
+    pub id: i64,
+    pub key_label: String,
+    pub has_api_key: bool,
+    pub is_active: bool,
+    pub last_used_at: Option<String>,
 }
 
 fn default_enabled() -> bool {
     true
 }
 
-fn validate_role(role: &str) -> Result<(), AppError> {
+pub fn validate_role(role: &str) -> Result<(), AppError> {
     if matches!(role, "llm" | "embedding") {
         Ok(())
     } else {
@@ -112,7 +120,7 @@ fn validate_role(role: &str) -> Result<(), AppError> {
     }
 }
 
-fn validate_provider(input: &ProviderInput) -> Result<(), AppError> {
+pub fn validate_provider(input: &ProviderInput) -> Result<(), AppError> {
     validate_role(&input.role)?;
     if input.provider_name.trim().is_empty()
         || input.model_name.trim().is_empty()
@@ -136,7 +144,7 @@ fn validate_provider(input: &ProviderInput) -> Result<(), AppError> {
 }
 
 /// Effective options, defaults, and overridden field names for one provider.
-fn options_payload(role: &str, options_json: Option<&str>) -> Value {
+pub fn options_payload(role: &str, options_json: Option<&str>) -> Value {
     let raw = options_json
         .map(str::trim)
         .filter(|text| !text.is_empty())
@@ -176,7 +184,7 @@ pub async fn record_embedding_dimension(
     Ok(())
 }
 
-async fn detected_dimension(pool: &SqlitePool, provider_id: i64) -> Option<i64> {
+pub async fn detected_dimension(pool: &SqlitePool, provider_id: i64) -> Option<i64> {
     let key = format!("{DIMENSION_KEY_PREFIX}{provider_id}");
     sqlx::query_scalar::<_, String>("SELECT value FROM app_settings WHERE key = ?")
         .bind(key)
@@ -278,106 +286,21 @@ pub async fn mark_key_used(
 pub async fn list(
     State(state): State<AppState>,
     Query(query): Query<RoleQuery>,
-) -> Result<Json<Value>, AppError> {
-    validate_role(&query.role)?;
-    let providers = sqlx::query(
-        "SELECT id, role, provider_name, base_url, model_name, is_enabled, options_json \
-         FROM ai_providers WHERE role = ? ORDER BY id",
-    )
-    .bind(&query.role)
-    .fetch_all(&state.db)
-    .await?;
-    let mut result = Vec::with_capacity(providers.len());
-    for row in providers {
-        let provider_id: i64 = row.try_get("id")?;
-        let keys = sqlx::query(
-            "SELECT id, key_label, length(api_key) > 0 AS has_api_key, \
-             is_active, last_used_at FROM ai_api_keys WHERE provider_id = ? ORDER BY id",
-        )
-        .bind(provider_id)
-        .fetch_all(&state.db)
-        .await?
-        .into_iter()
-        .map(|key| {
-            Ok(KeyResponse {
-                id: key.try_get("id")?,
-                key_label: key.try_get("key_label")?,
-                has_api_key: key.try_get("has_api_key")?,
-                is_active: key.try_get("is_active")?,
-                last_used_at: key.try_get("last_used_at")?,
-            })
-        })
-        .collect::<Result<Vec<_>, sqlx::Error>>()?;
-        let role: String = row.try_get("role")?;
-        let options_json: Option<String> = row.try_get("options_json")?;
-        let dimension = if role == "embedding" {
-            detected_dimension(&state.db, provider_id).await
-        } else {
-            None
-        };
-        result.push(ProviderResponse {
-            id: provider_id,
-            options: options_payload(&role, options_json.as_deref()),
-            role,
-            provider_name: row.try_get("provider_name")?,
-            base_url: row.try_get("base_url")?,
-            model_name: row.try_get("model_name")?,
-            is_enabled: row.try_get("is_enabled")?,
-            keys,
-            dimension,
-        });
-    }
-    Ok(Json(json!({ "providers": result })))
+) -> Result<Json<AiProvidersListOutput>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(
+        AiProvidersList::run(&ctx, AiProvidersListInput { role: query.role }).await?,
+    ))
 }
 
 pub async fn create(
     State(state): State<AppState>,
     Json(input): Json<ProviderInput>,
-) -> Result<(StatusCode, Json<Value>), AppError> {
-    validate_provider(&input)?;
-    let options_json = input
-        .options
-        .as_ref()
-        .map(|raw| provider_options::normalized(raw.clone()))
-        .and_then(|raw| provider_options::to_stored_json(&raw));
-    let result = sqlx::query(
-        "INSERT INTO ai_providers (role, provider_name, base_url, model_name, is_enabled, options_json) \
-         VALUES (?, ?, ?, ?, ?, ?)",
-    )
-    .bind(input.role.trim())
-    .bind(input.provider_name.trim())
-    .bind(input.base_url.trim().trim_end_matches('/'))
-    .bind(input.model_name.trim())
-    .bind(input.is_enabled)
-    .bind(options_json)
-    .execute(&state.db)
-    .await?;
-    let provider_id = result.last_insert_rowid();
-    if input.role.trim() == "embedding" && input.is_enabled {
-        sqlx::query("UPDATE ai_providers SET is_enabled = 0 WHERE role = 'embedding' AND id != ?")
-            .bind(provider_id)
-            .execute(&state.db)
-            .await?;
-    }
-    if let Some(api_key) = input.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
-        let label = input
-            .key_label
-            .as_deref()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .unwrap_or("Key 1");
-        sqlx::query(
-            "INSERT INTO ai_api_keys (provider_id, key_label, api_key, is_active) VALUES (?, ?, ?, 1)",
-        )
-        .bind(provider_id)
-        .bind(label)
-        .bind(api_key)
-        .execute(&state.db)
-        .await?;
-    }
+) -> Result<(StatusCode, Json<AiCreatedIdOutput>), CapError> {
+    let ctx = CapContext::from(&state);
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "id": provider_id })),
+        Json(AiProvidersCreate::run(&ctx, input).await?),
     ))
 }
 
@@ -385,99 +308,54 @@ pub async fn update(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     Json(input): Json<ProviderPatch>,
-) -> Result<Json<Value>, AppError> {
-    let row = sqlx::query(
-        "SELECT role, provider_name, base_url, model_name, is_enabled, options_json \
-         FROM ai_providers WHERE id = ?",
-    )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound(format!("provider {id} tidak ditemukan")))?;
-    let new_options = input.options;
-    let candidate = ProviderInput {
-        role: row.try_get("role")?,
-        provider_name: input
-            .provider_name
-            .unwrap_or(row.try_get("provider_name")?),
-        base_url: input.base_url.unwrap_or(row.try_get("base_url")?),
-        model_name: input.model_name.unwrap_or(row.try_get("model_name")?),
-        is_enabled: input.is_enabled.unwrap_or(row.try_get("is_enabled")?),
-        options: new_options.clone(),
-        api_key: None,
-        key_label: None,
-    };
-    validate_provider(&candidate)?;
-    let options_json = match &new_options {
-        Some(raw) => {
-            let raw = provider_options::normalized(raw.clone());
-            provider_options::to_stored_json(&raw)
-        }
-        None => row.try_get::<Option<String>, _>("options_json")?,
-    };
-    sqlx::query(
-        "UPDATE ai_providers SET provider_name = ?, base_url = ?, model_name = ?, \
-         is_enabled = ?, options_json = ? WHERE id = ?",
-    )
-    .bind(candidate.provider_name.trim())
-    .bind(candidate.base_url.trim().trim_end_matches('/'))
-    .bind(candidate.model_name.trim())
-    .bind(candidate.is_enabled)
-    .bind(options_json)
-    .bind(id)
-    .execute(&state.db)
-    .await?;
-    if candidate.role == "embedding" && candidate.is_enabled {
-        sqlx::query("UPDATE ai_providers SET is_enabled = 0 WHERE role = 'embedding' AND id != ?")
-            .bind(id)
-            .execute(&state.db)
-            .await?;
-    }
-    Ok(Json(json!({ "updated": true })))
+) -> Result<Json<AiUpdatedOutput>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(
+        AiProvidersUpdate::run(
+            &ctx,
+            AiProvidersUpdateInput {
+                id,
+                provider_name: input.provider_name,
+                base_url: input.base_url,
+                model_name: input.model_name,
+                is_enabled: input.is_enabled,
+                options: input.options,
+            },
+        )
+        .await?,
+    ))
 }
 
 pub async fn delete(
     State(state): State<AppState>,
     Path(id): Path<i64>,
-) -> Result<Json<Value>, AppError> {
-    let result = sqlx::query("DELETE FROM ai_providers WHERE id = ?")
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    if result.rows_affected() == 0 {
-        return Err(AppError::NotFound(format!("provider {id} tidak ditemukan")));
-    }
-    Ok(Json(json!({ "deleted": true })))
+) -> Result<Json<AiDeletedOutput>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(
+        AiProvidersDelete::run(&ctx, AiProvidersDeleteInput { id }).await?,
+    ))
 }
 
 pub async fn add_key(
     State(state): State<AppState>,
     Path(provider_id): Path<i64>,
     Json(input): Json<KeyInput>,
-) -> Result<(StatusCode, Json<Value>), AppError> {
-    if input.key_label.trim().is_empty() {
-        return Err(AppError::BadRequest(
-            "label API key tidak boleh kosong".to_string(),
-        ));
-    }
-    let result = sqlx::query(
-        "INSERT INTO ai_api_keys (provider_id, key_label, api_key, is_active) \
-         SELECT id, ?, ?, ? FROM ai_providers WHERE id = ?",
-    )
-    .bind(input.key_label.trim())
-    .bind(input.api_key.trim())
-    .bind(input.is_active)
-    .bind(provider_id)
-    .execute(&state.db)
-    .await?;
-    if result.rows_affected() == 0 {
-        return Err(AppError::NotFound(format!(
-            "provider {provider_id} tidak ditemukan"
-        )));
-    }
+) -> Result<(StatusCode, Json<AiCreatedIdOutput>), CapError> {
+    let ctx = CapContext::from(&state);
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "id": result.last_insert_rowid() })),
+        Json(
+            AiKeysAdd::run(
+                &ctx,
+                AiKeysAddInput {
+                    provider_id,
+                    key_label: input.key_label,
+                    api_key: input.api_key,
+                    is_active: input.is_active,
+                },
+            )
+            .await?,
+        ),
     ))
 }
 
@@ -485,104 +363,38 @@ pub async fn update_key(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     Json(input): Json<KeyPatch>,
-) -> Result<Json<Value>, AppError> {
-    let row = sqlx::query("SELECT key_label, api_key, is_active FROM ai_api_keys WHERE id = ?")
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("API key {id} tidak ditemukan")))?;
-    let key_label = input.key_label.unwrap_or(row.try_get("key_label")?);
-    if key_label.trim().is_empty() {
-        return Err(AppError::BadRequest(
-            "label API key tidak boleh kosong".to_string(),
-        ));
-    }
-    let api_key = input.api_key.unwrap_or(row.try_get("api_key")?);
-    let is_active = input.is_active.unwrap_or(row.try_get("is_active")?);
-    sqlx::query("UPDATE ai_api_keys SET key_label = ?, api_key = ?, is_active = ? WHERE id = ?")
-        .bind(key_label.trim())
-        .bind(api_key.trim())
-        .bind(is_active)
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    Ok(Json(json!({ "updated": true })))
+) -> Result<Json<AiUpdatedOutput>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(
+        AiKeysUpdate::run(
+            &ctx,
+            AiKeysUpdateInput {
+                id,
+                key_label: input.key_label,
+                api_key: input.api_key,
+                is_active: input.is_active,
+            },
+        )
+        .await?,
+    ))
 }
 
 pub async fn delete_key(
     State(state): State<AppState>,
     Path(id): Path<i64>,
-) -> Result<Json<Value>, AppError> {
-    let result = sqlx::query("DELETE FROM ai_api_keys WHERE id = ?")
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    if result.rows_affected() == 0 {
-        return Err(AppError::NotFound(format!("API key {id} tidak ditemukan")));
-    }
-    Ok(Json(json!({ "deleted": true })))
+) -> Result<Json<AiDeletedOutput>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(
+        AiKeysDelete::run(&ctx, AiKeysDeleteInput { id }).await?,
+    ))
 }
 
 pub async fn test_connection(
     State(state): State<AppState>,
     Json(input): Json<TestConnectionInput>,
-) -> Result<Json<Value>, AppError> {
-    let provider = sqlx::query(
-        "SELECT p.role, p.provider_name, p.base_url, p.model_name, \
-         COALESCE(k.api_key, '') AS api_key FROM ai_providers p \
-         LEFT JOIN ai_api_keys k ON k.id = ? AND k.provider_id = p.id \
-         WHERE p.id = ?",
-    )
-    .bind(input.key_id)
-    .bind(input.provider_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound("provider tidak ditemukan".to_string()))?;
-    let role: String = provider.try_get("role")?;
-    let base_url: String = provider.try_get("base_url")?;
-    let model_name: String = provider.try_get("model_name")?;
-    let api_key: String = provider.try_get("api_key")?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(|error| AppError::Internal(format!("HTTP client gagal dibuat: {error}")))?;
-    let (path, body) = if role == "llm" {
-        (
-            "chat/completions",
-            json!({
-                "model": model_name,
-                "messages": [{"role":"user","content":"Reply with OK."}],
-                "max_tokens": 8
-            }),
-        )
-    } else {
-        (
-            "embeddings",
-            json!({ "model": model_name, "input": ["CiteSeek connection test"] }),
-        )
-    };
-    let mut request = client
-        .post(format!("{}/{path}", base_url.trim_end_matches('/')))
-        .json(&body);
-    if !api_key.is_empty() {
-        request = request.bearer_auth(api_key);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| AppError::External(format!("koneksi provider gagal: {error}")))?;
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        return Err(AppError::External(format!(
-            "provider merespons HTTP {status}: {}",
-            body.chars().take(240).collect::<String>()
-        )));
-    }
-    Ok(Json(json!({
-        "ok": true,
-        "message": format!("Koneksi {} berhasil.", provider.try_get::<String, _>("provider_name")?)
-    })))
+) -> Result<Json<crate::capabilities::ai::AiTestOutput>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(AiTest::run(&ctx, input).await?))
 }
 
 pub fn routes() -> Router<AppState> {

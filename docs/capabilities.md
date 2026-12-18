@@ -31,37 +31,38 @@ Kategori:
 | `/api/embedding/model` | `DELETE` | `embedding.model.delete` | `destructive` | dimigrasi |
 | `/api/embedding/ollama/detect` | `POST` | `embedding.ollama.detect` | `read` | dimigrasi |
 | `/api/embedding/index/rebuild` | `POST` | `embedding.index.rebuild` | `write` | dimigrasi |
-| `/api/health` | `GET` | `system.health` | `read` | belum dimigrasi |
-| `/api/jobs/{id}` | `GET` | `jobs.get` | `read` | belum dimigrasi |
-| `/api/settings/workspace` | `GET` | `settings.workspace.get` | `read` | belum dimigrasi |
-| `/api/settings/workspace` | `PUT` | `settings.workspace.update` | `write` | belum dimigrasi |
-| `/api/collections` | `GET` | `collections.list` | `read` | belum dimigrasi |
-| `/api/collections` | `POST` | `collections.create` | `write` | belum dimigrasi |
-| `/api/collections/{id}` | `PATCH` | `collections.rename` | `write` | belum dimigrasi |
-| `/api/collections/{id}` | `DELETE` | `collections.delete` | `destructive` | belum dimigrasi |
-| `/api/collections/{id}/papers` | `GET` | `collections.papers.list` | `read` | belum dimigrasi |
-| `/api/collections/{id}/papers` | `POST` | `collections.papers.save` | `write` | belum dimigrasi |
-| `/api/collections/{id}/papers/{paper_id}` | `DELETE` | `collections.papers.remove` | `destructive` | belum dimigrasi |
-| `/api/collections/{id}/upload` | `POST` | `collections.papers.upload` | `write` | belum dimigrasi |
-| `/api/collections/{id}/compare` | `POST` | `collections.compare` | `write` | belum dimigrasi |
-| `/api/chat` | `POST` | `chat.start` | `write` | belum dimigrasi |
-| `/api/history` | `GET` | `history.list` | `read` | belum dimigrasi |
-| `/api/sessions` | `GET` | `sessions.list` | `read` | belum dimigrasi |
-| `/api/sessions/{id}` | `GET` | `sessions.get` | `read` | belum dimigrasi |
-| `/api/sessions/{id}` | `DELETE` | `sessions.delete` | `destructive` | belum dimigrasi |
-| `/api/sessions/{id}` | `PATCH` | `sessions.rename` | `write` | belum dimigrasi |
-| `/api/export/citations` | `GET` | `export.citations` | `read` | belum dimigrasi |
-| `/api/papers/{id}/pdf` | `GET` | `papers.pdf.get` | `read` | belum dimigrasi |
-| `/api/collections/{collection_id}/documents/{doc_id}/pdf` | `GET` | `collections.papers.pdf.get` | `read` | belum dimigrasi |
-| `/api/ai/providers` | `GET` | `ai.providers.list` | `read` | belum dimigrasi |
-| `/api/ai/providers` | `POST` | `ai.providers.create` | `write` | belum dimigrasi |
-| `/api/ai/providers/{id}` | `PATCH` | `ai.providers.update` | `write` | belum dimigrasi |
-| `/api/ai/providers/{id}` | `DELETE` | `ai.providers.delete` | `destructive` | belum dimigrasi |
-| `/api/ai/providers/{id}/keys` | `POST` | `ai.keys.add` | `write` | belum dimigrasi |
-| `/api/ai/keys/{id}` | `PATCH` | `ai.keys.update` | `write` | belum dimigrasi |
-| `/api/ai/keys/{id}` | `DELETE` | `ai.keys.delete` | `destructive` | belum dimigrasi |
-| `/api/ai/test` | `POST` | `ai.test` | `read` | belum dimigrasi |
+| `/api/health` | `GET` | `system.health` | `read` | dimigrasi |
+| `/api/jobs/{id}` | `GET` | `jobs.get` | `read` | dimigrasi |
+| `/api/settings/workspace` | `GET` | `settings.workspace.get` | `read` | dimigrasi |
+| `/api/settings/workspace` | `PUT` | `settings.workspace.update` | `write` | dimigrasi |
+| `/api/collections` | `GET` | `collections.list` | `read` | dimigrasi |
+| `/api/collections` | `POST` | `collections.create` | `write` | dimigrasi |
+| `/api/collections/{id}` | `PATCH` | `collections.rename` | `write` | dimigrasi |
+| `/api/collections/{id}` | `DELETE` | `collections.delete` | `destructive` | dimigrasi |
+| `/api/collections/{id}/papers` | `GET` | `collections.papers.list` | `read` | dimigrasi |
+| `/api/collections/{id}/papers` | `POST` | `collections.papers.save` | `write` | dimigrasi |
+| `/api/collections/{id}/papers/{paper_id}` | `DELETE` | `collections.papers.remove` | `destructive` | dimigrasi |
+| `/api/collections/{id}/upload` | `POST` | `collections.papers.upload` | `write` | dimigrasi |
+| `/api/collections/{id}/compare` | `POST` | `collections.compare` | `write` | dimigrasi |
+| `/api/chat` | `POST` | `chat.start` | `write` | dimigrasi |
+| `/api/history` | `GET` | `history.list` | `read` | dimigrasi |
+| `/api/sessions` | `GET` | `sessions.list` | `read` | dimigrasi |
+| `/api/sessions/{id}` | `GET` | `sessions.get` | `read` | dimigrasi |
+| `/api/sessions/{id}` | `DELETE` | `sessions.delete` | `destructive` | dimigrasi |
+| `/api/sessions/{id}` | `PATCH` | `sessions.rename` | `write` | dimigrasi |
+| `/api/export/citations` | `GET` | `export.citations` | `read` | dimigrasi |
+| `/api/papers/{id}/pdf` | `GET` | `papers.pdf.get` | `read` | dimigrasi |
+| `/api/collections/{collection_id}/documents/{doc_id}/pdf` | `GET` | `collections.papers.pdf.get` | `read` | dimigrasi |
+| `/api/ai/providers` | `GET` | `ai.providers.list` | `read` | dimigrasi |
+| `/api/ai/providers` | `POST` | `ai.providers.create` | `write` | dimigrasi |
+| `/api/ai/providers/{id}` | `PATCH` | `ai.providers.update` | `write` | dimigrasi |
+| `/api/ai/providers/{id}` | `DELETE` | `ai.providers.delete` | `destructive` | dimigrasi |
+| `/api/ai/providers/{id}/keys` | `POST` | `ai.keys.add` | `write` | dimigrasi |
+| `/api/ai/keys/{id}` | `PATCH` | `ai.keys.update` | `write` | dimigrasi |
+| `/api/ai/keys/{id}` | `DELETE` | `ai.keys.delete` | `destructive` | dimigrasi |
+| `/api/ai/test` | `POST` | `ai.test` | `read` | dimigrasi |
 
 ## Ringkasan Sesi Ini
-- **Total route HTTP**: 49 (9 `internal-UI-only`, 10 dimigrasi ke `capabilities/`, 30 belum dimigrasi).
-- **Arsitektur Registry**: Pendaftaran terpusat melalui satu array/daftar modul di `capabilities::all_entries()` (memakai helper generik `entry::<Cap>()`) dipilih karena paling sederhana, type-safe tanpa dependensi proc-macro/linker tambahan, dan menjamin `all()` serta `invoke()` memakai sumber kebenaran tunggal. Setiap capability wajib menetapkan `expose_mcp` atau `internal` secara eksplisit.
+- **Total route HTTP**: 49 (9 `internal-UI-only`, 40 dimigrasi ke `capabilities/`, 0 belum dimigrasi).
+- **Arsitektur Registry**: Pendaftaran terpusat melalui satu array/daftar modul di `capabilities::registry()` (memakai helper generik `entry::<Cap>()`) dipilih karena paling sederhana, type-safe tanpa dependensi proc-macro/linker tambahan, dan menjamin `all()` serta `invoke()` memakai sumber kebenaran tunggal. Setiap capability wajib menetapkan `expose_mcp` atau `internal` secara eksplisit.
+- **Status akhir**: Seluruh 40 route yang dapat dimigrasi telah dipindahkan ke registry; setiap HTTP handler kini menjadi thin adapter tipis yang mendelegasikan logika bisnis ke capability terkait. Route `internal-UI-only` (HTML, aset statis, dan SSE `/api/search/stream`) sengaja tidak disentuh. Route `/api/health` tetap ditangani di `lib.rs` karena handler-nya berada di file tersebut yang berada di luar cakupan perubahan; capability `system.health` tetap terdaftar dan keluarannya sudah identik (`{"status":"ok"}`).

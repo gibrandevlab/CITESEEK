@@ -7,6 +7,7 @@ mod api;
 mod arxiv;
 pub mod capabilities;
 mod chat;
+pub mod mcp;
 mod collections;
 mod compare;
 pub mod config;
@@ -55,7 +56,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router, response::Html};
 use arxiv::ArxivClient;
@@ -69,7 +70,6 @@ use llm::LlmClient;
 use openalex::OpenAlexClient;
 use pubmed::PubMedClient;
 use semantic_scholar::SemanticScholarClient;
-use serde_json::json;
 use sqlx::SqlitePool;
 
 #[derive(Clone)]
@@ -173,8 +173,13 @@ async fn logo() -> impl axum::response::IntoResponse {
     )
 }
 
-async fn health() -> Json<serde_json::Value> {
-    Json(json!({ "status": "ok" }))
+async fn health(
+    State(state): State<AppState>,
+) -> Result<Json<capabilities::system::SystemHealthOutput>, capabilities::CapError> {
+    use capabilities::{CapContext, Capability, EmptyInput, system::SystemHealth};
+
+    let ctx = CapContext::from(&state);
+    Ok(Json(SystemHealth::run(&ctx, EmptyInput {}).await?))
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -311,13 +316,10 @@ impl ServerHandle {
     }
 }
 
-/// Start the CiteSeek HTTP server on `127.0.0.1` and return its URL and
-/// shutdown handle. This never opens a browser; the CLI `--browser` flag does
-/// that itself. Never binds a non-loopback address.
-pub async fn start_server(
-    mut config: Config,
-    options: ServerOptions,
-) -> anyhow::Result<ServerHandle> {
+/// Resolve the data directory, open the database, and build the shared
+/// [`AppState`] without starting the HTTP server. Used by both the web/desktop
+/// entry point and the headless MCP mode (`citeseek --mcp`).
+pub async fn init_state(mut config: Config, options: ServerOptions) -> anyhow::Result<AppState> {
     let data_dir = paths::resolve_data_dir(options.data_dir.as_deref())?;
     config.data_dir = data_dir.to_string_lossy().to_string();
     if let Some(static_dir) = options.static_dir {
@@ -326,9 +328,20 @@ pub async fn start_server(
 
     let database_path = data_dir.join("citeseek.db");
     let pool = db::init_db(&database_path).await?;
-    let app = build_router(AppState::from_config(config, pool)?);
+    Ok(AppState::from_config(config, pool)?)
+}
 
-    let preferred = SocketAddr::from(([127, 0, 0, 1], options.port));
+/// Start the CiteSeek HTTP server on `127.0.0.1` and return its URL and
+/// shutdown handle. This never opens a browser; the CLI `--browser` flag does
+/// that itself. Never binds a non-loopback address.
+pub async fn start_server(
+    config: Config,
+    options: ServerOptions,
+) -> anyhow::Result<ServerHandle> {
+    let port = options.port;
+    let app = build_router(init_state(config, options).await?);
+
+    let preferred = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = match tokio::net::TcpListener::bind(preferred).await {
         Ok(listener) => listener,
         Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {

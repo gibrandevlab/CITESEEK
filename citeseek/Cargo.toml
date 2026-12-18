@@ -44,6 +44,10 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 schemars = "1.2.3"
+# `transport-io` is NOT a default feature; it gates `rmcp::transport::io::stdio()`,
+# which the headless `--mcp` mode uses. It only turns on tokio `io-std`/`net`
+# (already present via tokio's `full`), so no new crates or C/C++ builds.
+rmcp = { version = "3.16.0", features = ["transport-io"] }
 
 [build-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

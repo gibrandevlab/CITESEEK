@@ -38,7 +38,7 @@ pub const DEFAULT_TEMPERATURE: f64 = 0.0;
 
 /// Raw overrides as stored in `ai_providers.options_json` / accepted by the API.
 /// Every field is optional: `None` means "use the default".
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct RawOptions {
     // Embedding provider options

@@ -144,7 +144,7 @@ pub async fn fail_session(pool: &SqlitePool, id: &str, error: &str) -> Result<()
     Ok(())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionSummary {
     pub id: String,
     pub kind: String,
@@ -221,7 +221,7 @@ pub async fn list_sessions(
     Ok(sessions)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionDetail {
     pub id: String,
     pub kind: String,

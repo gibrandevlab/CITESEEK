@@ -18,7 +18,7 @@ use crate::vector::{InMemoryVectorStore, VectorHit, VectorRecord, VectorStore};
 const MAX_HISTORY_TURNS: usize = 3;
 const DEFAULT_ANSWER_LENGTH: &str = "ringkas dan padat";
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ChatTurn {
     #[serde(default)]
     pub question: String,
@@ -26,7 +26,7 @@ pub struct ChatTurn {
     pub answer: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ChatRequest {
     pub collection_id: String,
     pub message: String,
