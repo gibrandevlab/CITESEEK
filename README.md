@@ -308,10 +308,10 @@ provider di database. Jangan commit `.env` yang berisi rahasia.
 | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Fallback LLM opsional. |
 | `OPENROUTER_API_KEYS` | Fallback key LLM/embedding opsional, dipisah koma. |
 | `EMBED_BASE_URL`, `EMBED_API_KEY`, `EMBED_MODEL` | Fallback embedding opsional. |
-| `CONTACT_EMAIL` | Email kontak untuk parameter polite-pool Crossref (`mailto`). |
-| `OPENALEX_API_KEY` | Opsional. |
-| `SEMANTIC_SCHOLAR_API_KEY` | Opsional; tanpa key laju dibatasi lebih ketat. |
-| `NCBI_API_KEY` | Opsional untuk PubMed (tanpa key 3 permintaan/detik, dengan key 10/detik). |
+| `CONTACT_EMAIL` | Opsional. Email milik pengguna untuk `mailto`/User-Agent Crossref (polite pool) dan parameter `email` NCBI. Tidak dipakai OpenAlex. |
+| `OPENALEX_API_KEY` | Opsional. Key gratis dari openalex.org; tanpa key budget harian kecil (~$0,10/hari). |
+| `SEMANTIC_SCHOLAR_API_KEY` | Opsional. Dikirim lewat header `x-api-key`. Jeda minimal tetap 1 detik kecuali pengguna menyetel manual di Pengaturan. |
+| `NCBI_API_KEY` | Opsional untuk PubMed (tanpa key ~2,5 permintaan/detik, dengan key 10/detik). |
 | `DATA_DIR` | Override lokasi penyimpanan database, PDF, dan berkas (default mengikuti folder data OS). |
 | `CITESEEK_MODELS_DIR` | Override lokasi model embedding native (default di samping database). |
 | `CITESEEK_STATIC_DIR` | Pengembangan: override lokasi folder `static/` (mis. PDF.js) pada build tanpa `embed-static`. |
@@ -405,15 +405,65 @@ releases/v<versi>/
 Pencarian menggabungkan hasil dari OpenAlex, Crossref, Semantic Scholar,
 arXiv, PubMed, Europe PMC, dan DOAJ, lalu melakukan deduplikasi, filter, dan
 rerank. Kegagalan satu sumber dilaporkan sebagai peringatan; pencarian gagal
-hanya bila semua sumber gagal. Setiap klien memakai User-Agent berisi email
-kontak (bila diisi), timeout, retry untuk 429/5xx, dan rate limit per sumber.
-Sumber dipanggil paralel satu sama lain, tetapi permintaan ke satu sumber diberi
-jeda: arXiv berurutan dengan jeda ±3 detik, Semantic Scholar berurutan dengan
-jeda ±1 detik (lebih singkat bila `SEMANTIC_SCHOLAR_API_KEY` diisi). Header
-`Retry-After` dihormati, backoff memakai jitter dengan batas total waktu tunggu,
-dan arXiv/Semantic Scholar hanya menerima maksimal 2 varian query per pencarian.
-Kegagalan beberapa query dari satu sumber diringkas menjadi satu baris
-peringatan di UI.
+hanya bila semua sumber gagal. Bila satu sumber terkena masalah, sumber lain
+tetap berjalan dan hasil yang sehat tetap ditampilkan (partial results).
+
+Semua batas ada di satu berkas konfigurasi, `citeseek/src/source_config.rs`.
+Default konservatif (di bawah batas resmi):
+
+| Sumber | Batas default | Catatan |
+| --- | --- | --- |
+| OpenAlex | jeda 200 ms tanpa key; ~5 req/dtk dengan key gratis; `per_page` maks 100 | Key lewat `api_key`/`Authorization: Bearer`. Tanpa key budget harian kecil; 429/409/`key_not_activated` menghentikan panggilan sampai reset. Dengan key, endpoint `/rate-limit` dibaca untuk sisa budget. |
+| Crossref | public pool: 5 req/dtk lookup DOI, 1 req/dtk query, concurrency 1; polite pool (`mailto`): 10 req/dtk DOI, 3 req/dtk query, concurrency 3 | Dua antrean terpisah (DOI vs query). Header `x-rate-limit-limit`, `x-rate-limit-interval`, `x-concurrency-limit` disesuaikan bila ada. |
+| Semantic Scholar | jeda minimal 1 detik, concurrency 1 | Tanpa key memakai pool anonim bersama; 429 di-retry dengan backoff + `Retry-After`. Key opsional lewat `x-api-key`; jeda manual lebih cepat hanya untuk pengguna dengan key berbatas lebih tinggi. |
+| arXiv | 1 request / 3 detik, 1 koneksi, tanpa burst | Host `export.arxiv.org`; cache hasil query yang sama; maks 30.000 hasil/query, potongan maks 2.000. |
+| PubMed/NCBI | ~2,5 req/dtk tanpa key, 10 req/dtk dengan key | Mengirim `tool=CiteSeek` dan `email` bila pengguna mengisi email; key lewat parameter `api_key`. |
+| Europe PMC | ~5 req/dtk dan 500 req/menit, `pageSize` maks 1000 | Paging dalam memakai `cursorMark`; `errCode` di body (HTTP 200) tetap diklasifikasikan sebagai error. |
+| DOAJ | ~1,5 req/dtk, burst maks 5, `pageSize` maks 50 | API v4 (`/api/v4/search/articles/`); hasil per query dibatasi ~1.000 record. |
+
+Aturan limiter: setiap sumber punya antrean FIFO sendiri (jarak minimum +
+batas concurrency), `Retry-After` (detik atau tanggal HTTP) dihormati, backoff
+eksponensial 1s/2s/4s/8s dengan jitter (maks 60 detik, maks 4 percobaan).
+Error 400/401/403/404 tidak di-retry. Saat 429 laju diturunkan 50% lalu naik
+perlahan setelah beberapa sukses. Setelah 5 kegagalan berturut-turut, circuit
+breaker sumber terbuka selama 5 menit (atau sesuai `Retry-After`). Timeout
+request 20 detik dan request tertunda dibatalkan saat pengguna menekan
+**Batal**. Hasil query di-cache lokal di SQLite selama 24 jam agar pencarian
+berulang tidak memakan kuota.
+
+### API key & email opsional
+
+Tidak ada API key atau email pribadi pengembang yang ditanam di kode/repo.
+Semua field di halaman **Pengaturan → SUMBER DATA & LOG** disimpan hanya di
+database lokal pengguna (folder data OS, masuk `.gitignore`) atau bisa diisi
+lewat `.env` lokal. Alasannya:
+
+- **OpenAlex**: API sekarang membutuhkan key gratis untuk budget harian yang
+  layak (~$0,10/hari tanpa key, ~$1/hari dengan key). Tanpa key aplikasi
+  berjalan lebih lambat dan berhenti memanggil OpenAlex sampai reset bila
+  kuota habis. Buat key gratis di <https://openalex.org>, salin, lalu tempel di
+  Pengaturan. Parameter email/`mailto` tidak lagi menaikkan batas OpenAlex.
+- **Semantic Scholar**: key opsional; tanpa key request masuk pool anonim yang
+  dipakai bersama semua pengguna di dunia sehingga 429 sering terjadi.
+- **Crossref/NCBI**: email hanya untuk polite pool/kebijakan penggunaan; tidak
+  wajib. Tanpa email, Crossref memakai public pool yang lebih lambat.
+
+### Error log & notifikasi
+
+- Log error lokal ada di `<folder data>/logs/sources.log`, satu baris JSON per
+  kejadian (timestamp ISO, sumber, endpoint tanpa query, tipe error, status
+  HTTP, jumlah retry, durasi, request id). Rotasi 5 berkas × 1 MB.
+- Nilai `api_key`, `token`, header `Authorization`, dan email pengguna selalu
+  diredaksi sebelum ditulis. Tombol **Salin/Ekspor log** di Pengaturan
+  menghasilkan teks yang sudah diredaksi untuk dilampirkan ke GitHub issue.
+- Level DEBUG/INFO hanya ditulis bila opsi **Log verbose** aktif; WARN/ERROR
+  selalu ditulis. Tidak ada telemetry: tidak ada data yang dikirim ke server
+  luar.
+- Error rutin ditampilkan sebagai toast non-blocking, satu notifikasi per
+  (sumber, tipe error) dengan cooldown 5 menit; beberapa sumber yang dibatasi
+  digabung menjadi satu pesan. Indikator status per sumber (hijau = normal,
+  kuning = dibatasi/menunggu, merah = gagal/cooldown, abu-abu = nonaktif) dan
+  jumlah hasil per sumber tampil di halaman pencarian.
 arXiv ditandai sebagai preprint. Gunakan hasil sesuai lisensi/ketentuan
 attribution masing-masing sumber (metadata dan abstrak tetap milik penyedia
 dan penerbit aslinya).

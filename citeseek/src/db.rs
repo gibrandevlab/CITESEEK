@@ -334,6 +334,7 @@ mod tests {
                 "history",
                 "jobs",
                 "papers",
+                "source_cache",
             ]
         );
         pool.close().await;

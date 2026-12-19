@@ -10,14 +10,14 @@ use serde::Deserialize;
 use crate::errors::AppError;
 use crate::models::{Paper, Source};
 use crate::papers::normalize_doi;
+use crate::source_config::{LimiterRole, OPENALEX_PER_PAGE_MAX, limiter_config};
 use crate::source_http::{
-    DEFAULT_RETRY_DELAY, DEFAULT_TIMEOUT, RateLimiter, SourceResponse, send_with_retry,
-    user_agent,
+    DEFAULT_RETRY_DELAY, DEFAULT_TIMEOUT, RateLimiter, SourceResponse, send_with_retry, user_agent,
 };
+use crate::source_settings::SourceRuntime;
 
 const OPENALEX_SELECT: &str = "id,doi,title,publication_year,authorships,primary_location,best_oa_location,abstract_inverted_index,cited_by_count,type";
 const OPENALEX_FILTER: &str = "type:article|preprint";
-const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Deserialize)]
 struct OpenAlexResponse {
@@ -85,7 +85,11 @@ pub fn rebuild_abstract(index: &HashMap<String, Vec<usize>>) -> Option<String> {
 fn non_empty(value: Option<String>) -> Option<String> {
     value.and_then(|text| {
         let trimmed = text.trim().to_string();
-        if trimmed.is_empty() { None } else { Some(trimmed) }
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
     })
 }
 
@@ -97,10 +101,7 @@ fn normalize_work(work: OpenAlexWork) -> Paper {
             .and_then(|source| source.source_name())
             .map(str::to_string),
     );
-    let landing_page = non_empty(
-        primary
-            .and_then(|location| location.landing_page_url.clone()),
-    );
+    let landing_page = non_empty(primary.and_then(|location| location.landing_page_url.clone()));
     let pdf_url = non_empty(
         work.best_oa_location
             .as_ref()
@@ -161,6 +162,7 @@ pub struct OpenAlexClient {
     api_key: String,
     rate_limiter: Arc<RateLimiter>,
     retry_delay: Duration,
+    runtime: Option<Arc<SourceRuntime>>,
 }
 
 impl OpenAlexClient {
@@ -175,13 +177,46 @@ impl OpenAlexClient {
             .user_agent(user_agent)
             .build()
             .map_err(|err| AppError::Internal(format!("gagal membuat HTTP client: {err}")))?;
+        let api_key = api_key.into();
+        let has_key = !api_key.trim().is_empty();
         Ok(Self {
             http,
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            api_key: api_key.into(),
-            rate_limiter: Arc::new(RateLimiter::new(DEFAULT_MIN_INTERVAL)),
+            api_key,
+            rate_limiter: Arc::new(RateLimiter::for_source(
+                Source::OpenAlex,
+                limiter_config(Source::OpenAlex, LimiterRole::Primary, has_key, false, None),
+                has_key,
+            )),
             retry_delay: DEFAULT_RETRY_DELAY,
+            runtime: None,
         })
+    }
+
+    /// Attach the shared runtime settings so key changes in Settings take
+    /// effect without restarting the app.
+    pub fn with_runtime(mut self, runtime: Arc<SourceRuntime>) -> Self {
+        self.runtime = Some(runtime);
+        self.refresh_limits();
+        self
+    }
+
+    pub fn refresh_limits(&self) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let has_key = runtime.snapshot().has_key(Source::OpenAlex);
+        self.rate_limiter.reconfigure(
+            limiter_config(Source::OpenAlex, LimiterRole::Primary, has_key, false, None),
+            has_key,
+        );
+    }
+
+    fn current_key(&self) -> String {
+        match &self.runtime {
+            Some(runtime) => runtime.snapshot().openalex_api_key.trim().to_string(),
+            None => self.api_key.trim().to_string(),
+        }
     }
 
     pub fn with_retry_delay(mut self, delay: Duration) -> Self {
@@ -195,14 +230,18 @@ impl OpenAlexClient {
     }
 
     pub async fn search(&self, query: &str, per_page: usize) -> Result<Vec<Paper>, AppError> {
+        let api_key = self.current_key();
+        if !api_key.is_empty() && self.runtime.is_some() {
+            self.check_rate_limit(&api_key).await;
+        }
         let mut params: Vec<(&str, String)> = vec![
             ("search", query.to_string()),
             ("filter", OPENALEX_FILTER.to_string()),
-            ("per-page", per_page.to_string()),
+            ("per-page", per_page.min(OPENALEX_PER_PAGE_MAX).to_string()),
             ("select", OPENALEX_SELECT.to_string()),
         ];
-        if !self.api_key.trim().is_empty() {
-            params.push(("api_key", self.api_key.clone()));
+        if !api_key.is_empty() {
+            params.push(("api_key", api_key));
         }
 
         let url = format!("{}/works", self.base_url);
@@ -211,11 +250,60 @@ impl OpenAlexClient {
             .json::<OpenAlexResponse>()
             .await
             .map_err(|err| AppError::InvalidResponse(format!("OpenAlex JSON: {err}")))?;
-        Ok(parsed
-            .results
-            .into_iter()
-            .map(normalize_work)
-            .collect())
+        Ok(parsed.results.into_iter().map(normalize_work).collect())
+    }
+
+    /// With an API key, read `/rate-limit` and stop before spending more when
+    /// the daily budget is already gone. Any unexpected response shape is
+    /// ignored so this check never breaks a search by itself.
+    async fn check_rate_limit(&self, api_key: &str) {
+        let url = format!("{}/rate-limit", self.base_url);
+        let response =
+            match send_with_retry(&self.rate_limiter, self.retry_delay, "OpenAlex", || {
+                self.http
+                    .get(&url)
+                    .query(&[("api_key", api_key)])
+                    .header("Authorization", format!("Bearer {api_key}"))
+            })
+            .await
+            {
+                Ok(response) => response,
+                Err(_) => return,
+            };
+        let Ok(value) = response.json::<serde_json::Value>().await else {
+            return;
+        };
+        let remaining = [
+            "daily_remaining_usd",
+            "remaining_usd",
+            "remaining",
+            "budget_remaining",
+        ]
+        .iter()
+        .find_map(|key| value.get(*key).and_then(serde_json::Value::as_f64));
+        if remaining.is_some_and(|value| value <= 0.0) {
+            let until = value
+                .get("reset")
+                .or_else(|| value.get("resets_at"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+                .map(|when| {
+                    let seconds = when
+                        .signed_duration_since(chrono::Utc::now())
+                        .to_std()
+                        .unwrap_or_default();
+                    tokio::time::Instant::now() + seconds
+                })
+                .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(60 * 60 * 12));
+            self.rate_limiter.block_until(until).await;
+            let message = "OpenAlex sudah mencapai batas kuota harian. Panggilan dihentikan sampai kuota reset.";
+            crate::source_log::push_notice(
+                Source::OpenAlex,
+                crate::source_error::ErrorKind::QuotaExhausted,
+                "warning",
+                message,
+            );
+        }
     }
 
     async fn get_with_retry(
@@ -281,10 +369,7 @@ mod tests {
         assert_eq!(paper.authors, vec!["Ana".to_string()]);
         assert_eq!(paper.journal.as_deref(), Some("Journal of Tests"));
         assert_eq!(paper.year, Some(2024));
-        assert_eq!(
-            paper.abstract_text.as_deref(),
-            Some("Abstract text")
-        );
+        assert_eq!(paper.abstract_text.as_deref(), Some("Abstract text"));
         assert_eq!(
             paper.pdf_url.as_deref(),
             Some("https://example.org/paper.pdf")
@@ -345,10 +430,7 @@ mod tests {
             .and(query_param("filter", "type:article|preprint"))
             .and(query_param("per-page", "10"))
             .and(query_param("api_key", "key-123"))
-            .and(header(
-                "user-agent",
-                crate::source_http::USER_AGENT,
-            ))
+            .and(header("user-agent", crate::source_http::USER_AGENT))
             .respond_with(ResponseTemplate::new(200).set_body_json(payload))
             .mount(&server)
             .await;
@@ -411,7 +493,7 @@ mod tests {
             .with_retry_delay(Duration::from_millis(1))
             .with_min_interval(Duration::from_millis(0));
         let error = client.search("q", 10).await.expect_err("search fails");
-        assert!(matches!(error, AppError::External(_)));
+        assert!(matches!(error, AppError::Source(_)));
         let requests = server.received_requests().await.expect("requests captured");
         assert_eq!(requests.len(), 4);
     }
@@ -429,7 +511,7 @@ mod tests {
             .expect("client builds")
             .with_min_interval(Duration::from_millis(0));
         let error = client.search("q", 10).await.expect_err("search fails");
-        assert!(matches!(error, AppError::External(_)));
+        assert!(matches!(error, AppError::Source(_)));
         let requests = server.received_requests().await.expect("requests captured");
         assert_eq!(requests.len(), 1);
     }

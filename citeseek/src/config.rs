@@ -148,9 +148,6 @@ impl Config {
         if self.llm_model.is_empty() {
             missing.push("LLM_MODEL");
         }
-        if self.contact_email.is_empty() {
-            missing.push("CONTACT_EMAIL");
-        }
         missing
     }
 }

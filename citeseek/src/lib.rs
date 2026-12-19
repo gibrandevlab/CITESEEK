@@ -1,13 +1,12 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
 //! CiteSeek library entry point. Desktop shells (Tauri) call [`start_server`]
 //! and receive the active URL plus a handle to shut the server down cleanly.
-mod answer;
 mod ai;
+mod answer;
 mod api;
 mod arxiv;
 pub mod capabilities;
 mod chat;
-pub mod mcp;
 mod collections;
 mod compare;
 pub mod config;
@@ -23,8 +22,9 @@ mod history;
 mod index_meta;
 mod ingestion;
 mod llm;
-mod models;
+pub mod mcp;
 mod model_download;
+mod models;
 mod native_embedding;
 mod openalex;
 mod papers;
@@ -36,7 +36,11 @@ mod query_lang;
 mod search;
 mod semantic_scholar;
 mod sessions;
+mod source_config;
+mod source_error;
 mod source_http;
+mod source_log;
+mod source_settings;
 pub mod static_files;
 mod store;
 mod vector;
@@ -53,13 +57,13 @@ mod e2e_tests;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use arxiv::ArxivClient;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router, response::Html};
-use arxiv::ArxivClient;
 use crossref::CrossrefClient;
 use doaj::DoajClient;
 use embeddings::EmbeddingClient;
@@ -70,6 +74,7 @@ use llm::LlmClient;
 use openalex::OpenAlexClient;
 use pubmed::PubMedClient;
 use semantic_scholar::SemanticScholarClient;
+use source_settings::SourceRuntime;
 use sqlx::SqlitePool;
 
 #[derive(Clone)]
@@ -88,35 +93,40 @@ pub struct AppState {
     pub models: model_download::ModelManager,
     pub converter: PdfConverter,
     pub http: reqwest::Client,
+    /// Hot-reloadable source keys/email/toggles shared by every client.
+    pub source_runtime: Arc<SourceRuntime>,
 }
 
 impl AppState {
     pub fn from_config(config: Config, db: SqlitePool) -> Result<Self, Error> {
         std::fs::create_dir_all(&config.data_dir)?;
+        let log_dir = std::path::Path::new(&config.data_dir).join("logs");
+        source_log::init_log_dir(log_dir);
+        let source_runtime = Arc::new(SourceRuntime::new(
+            source_settings::SourceSettings::from_config(&config),
+        ));
         let openalex = OpenAlexClient::new(
             &config.openalex_base_url,
             &config.openalex_api_key,
             &config.contact_email,
-        )?;
-        let crossref = CrossrefClient::new(
-            &config.crossref_base_url,
-            &config.contact_email,
-        )?;
+        )?
+        .with_runtime(source_runtime.clone());
+        let crossref = CrossrefClient::new(&config.crossref_base_url, &config.contact_email)?
+            .with_runtime(source_runtime.clone());
         let semantic_scholar = SemanticScholarClient::new(
             &config.semantic_scholar_base_url,
             &config.semantic_scholar_api_key,
             &config.contact_email,
-        )?;
+        )?
+        .with_runtime(source_runtime.clone());
         let arxiv = ArxivClient::new(&config.arxiv_base_url, &config.contact_email)?;
         let pubmed = PubMedClient::new(
             &config.pubmed_base_url,
             &config.ncbi_api_key,
             &config.contact_email,
-        )?;
-        let europe_pmc = EuropePmcClient::new(
-            &config.europe_pmc_base_url,
-            &config.contact_email,
-        )?;
+        )?
+        .with_runtime(source_runtime.clone());
+        let europe_pmc = EuropePmcClient::new(&config.europe_pmc_base_url, &config.contact_email)?;
         let doaj = DoajClient::new(&config.doaj_base_url, &config.contact_email)?;
         let llm = LlmClient::from_config(&config)?.with_db_pool(db.clone());
         let embed = EmbeddingClient::from_config(&config)?.with_db_pool(db.clone());
@@ -142,7 +152,16 @@ impl AppState {
             models,
             converter,
             http,
+            source_runtime,
         })
+    }
+
+    /// Re-apply hot-reloadable source settings to all clients.
+    pub fn refresh_source_clients(&self) {
+        self.openalex.refresh_limits();
+        self.crossref.refresh_limits();
+        self.semantic_scholar.refresh_limits();
+        self.pubmed.refresh_limits();
     }
 }
 
@@ -195,6 +214,16 @@ pub fn build_router(state: AppState) -> Router {
             "/api/settings/workspace",
             get(api::get_workspace_settings).put(api::update_workspace_settings),
         )
+        .route(
+            "/api/source-settings",
+            get(source_settings::get_source_settings).put(source_settings::update_source_settings),
+        )
+        .route(
+            "/api/source-settings/test/{source}",
+            post(source_settings::test_connection),
+        )
+        .route("/api/source-limits", get(source_settings::source_limits))
+        .route("/api/source-logs", get(source_settings::export_logs))
         .route("/api/search", post(api::start_search))
         .route("/api/search/stream", post(api::start_search_stream))
         .route("/api/jobs/{id}", get(api::get_job))
@@ -215,10 +244,7 @@ pub fn build_router(state: AppState) -> Router {
             delete(api::remove_paper),
         )
         .route("/api/collections/{id}/upload", post(api::upload_paper))
-        .route(
-            "/api/collections/{id}/compare",
-            post(api::start_compare),
-        )
+        .route("/api/collections/{id}/compare", post(api::start_compare))
         .route("/api/chat", post(api::start_chat))
         .route("/api/history", get(api::list_history))
         .route("/api/sessions", get(api::list_sessions))
@@ -328,16 +354,18 @@ pub async fn init_state(mut config: Config, options: ServerOptions) -> anyhow::R
 
     let database_path = data_dir.join("citeseek.db");
     let pool = db::init_db(&database_path).await?;
-    Ok(AppState::from_config(config, pool)?)
+    let state = AppState::from_config(config, pool.clone())?;
+    let base = state.source_runtime.snapshot();
+    let loaded = source_settings::load_from_db(&pool, &base).await;
+    state.source_runtime.replace(loaded);
+    state.refresh_source_clients();
+    Ok(state)
 }
 
 /// Start the CiteSeek HTTP server on `127.0.0.1` and return its URL and
 /// shutdown handle. This never opens a browser; the CLI `--browser` flag does
 /// that itself. Never binds a non-loopback address.
-pub async fn start_server(
-    config: Config,
-    options: ServerOptions,
-) -> anyhow::Result<ServerHandle> {
+pub async fn start_server(config: Config, options: ServerOptions) -> anyhow::Result<ServerHandle> {
     let port = options.port;
     let app = build_router(init_state(config, options).await?);
 
@@ -352,7 +380,10 @@ pub async fn start_server(
     };
     let addr = listener.local_addr()?;
     let url = format!("http://127.0.0.1:{}", addr.port());
-    tracing::info!(engine_signature = ENGINE_SIGNATURE, "CiteSeek berjalan di {url}");
+    tracing::info!(
+        engine_signature = ENGINE_SIGNATURE,
+        "CiteSeek berjalan di {url}"
+    );
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let task = tokio::spawn(async move {

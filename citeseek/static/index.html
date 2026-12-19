@@ -348,6 +348,38 @@ body.has-results .prompt-chips { display: none; }
 .warnings:empty { display: none; }
 .warnings p { margin: 0.2rem 0; overflow-wrap: anywhere; }
 
+/* Per-source status chips + non-blocking toasts */
+.source-status { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 0.75rem; }
+.source-status:empty { display: none; }
+.source-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 999px;
+  color: var(--muted); font-size: 0.78rem; line-height: 1.4;
+}
+.source-chip .dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
+.source-chip[data-status="ok"] .dot { background: #2e9f63; }
+.source-chip[data-status="limited"] .dot { background: #d4a017; }
+.source-chip[data-status="failed"] .dot { background: #d64545; }
+.source-chip[data-status="disabled"] .dot { background: #b0b0b0; }
+.toast-stack {
+  position: fixed; right: 16px; bottom: 16px; z-index: 60;
+  display: grid; gap: 8px; width: min(22rem, calc(100vw - 32px));
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto; display: flex; align-items: flex-start; gap: 8px;
+  padding: 10px 12px; background: var(--surface); border: 1px solid var(--line);
+  border-left: 3px solid var(--warning, #b99a5b); border-radius: 10px;
+  box-shadow: var(--shadow); color: var(--text); font-size: 0.85rem; line-height: 1.45;
+}
+.toast[data-severity="error"] { border-left-color: var(--danger, #d64545); }
+.toast[data-severity="info"] { border-left-color: var(--accent, #4f7cff); }
+.toast-close {
+  margin-left: auto; padding: 0 4px !important; border: 0 !important;
+  background: transparent !important; color: var(--muted); font-size: 1rem; line-height: 1;
+}
+
 /* Results */
 #result { margin-top: 1.25rem; }
 pre.answer {
@@ -533,6 +565,7 @@ section { margin-top: 1.25rem; }
         </div>
       </div>
       <div class="status-line"><span id="progress" class="muted"></span><button type="button" id="cancel-search" hidden>Batal</button></div>
+      <div id="source-status" class="source-status" aria-label="Status sumber"></div>
     </form>
     <div class="prompt-chips" id="prompt-chips">
       <button type="button" class="chip">Apakah kafein terbukti meningkatkan memori kerja jangka pendek?</button>
@@ -546,6 +579,7 @@ section { margin-top: 1.25rem; }
       <div id="papers" class="list"></div>
     </section>
   </main>
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
   <div class="modal-backdrop" id="collection-modal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="collection-modal-title">
       <h3 id="collection-modal-title">Simpan ke Koleksi</h3>
@@ -611,6 +645,8 @@ section { margin-top: 1.25rem; }
     const errorEl = document.getElementById("error");
     const resultEl = document.getElementById("result");
     const warningsEl = document.getElementById("warnings");
+    const sourceStatusEl = document.getElementById("source-status");
+    const toastStack = document.getElementById("toast-stack");
     const papersEl = document.getElementById("papers");
     const collectionModal = document.getElementById("collection-modal");
     const modalSubtitle = document.getElementById("collection-modal-subtitle");
@@ -743,6 +779,83 @@ section { margin-top: 1.25rem; }
       for (const warning of warnings || []) {
         node.appendChild(el("p", warning));
       }
+    }
+
+    const sourceStatuses = new Map();
+
+    function renderSourceStatus() {
+      if (!sourceStatusEl) return;
+      clear(sourceStatusEl);
+      for (const [label, info] of sourceStatuses) {
+        const chip = el("span", null, "source-chip");
+        chip.dataset.status = info.status;
+        chip.appendChild(el("span", null, "dot"));
+        const suffix = typeof info.count === "number" ? " (" + info.count + ")" : "";
+        chip.appendChild(el("span", info.label + suffix));
+        sourceStatusEl.appendChild(chip);
+      }
+    }
+
+    function resetSourceStatus(sources) {
+      sourceStatuses.clear();
+      for (const source of sources || []) {
+        const label = source.label || source.id;
+        sourceStatuses.set(label, { label, status: "pending", count: null });
+      }
+      renderSourceStatus();
+    }
+
+    function updateSourceStatus(label, status, count) {
+      if (!label) return;
+      const existing = sourceStatuses.get(label) || { label, status: "pending", count: null };
+      existing.status = status || "ok";
+      if (typeof count === "number") existing.count = count;
+      sourceStatuses.set(label, existing);
+      renderSourceStatus();
+    }
+
+    let noticeBuffer = [];
+    let noticeTimer = null;
+
+    function showToast(message, severity) {
+      if (!toastStack || !message) return;
+      const toast = el("div", null, "toast");
+      toast.dataset.severity = severity || "warning";
+      toast.setAttribute("role", "status");
+      toast.appendChild(el("span", message));
+      const close = el("button", "×", "toast-close");
+      close.type = "button";
+      close.setAttribute("aria-label", "Tutup notifikasi");
+      close.addEventListener("click", () => toast.remove());
+      toast.appendChild(close);
+      toastStack.appendChild(toast);
+      while (toastStack.children.length > 4) toastStack.firstChild.remove();
+      window.setTimeout(() => {
+        if (toast.isConnected) toast.remove();
+      }, 9000);
+    }
+
+    function flushNotices() {
+      const items = noticeBuffer;
+      noticeBuffer = [];
+      noticeTimer = null;
+      if (!items.length) return;
+      const allRateLimited = items.every((item) => item.kind === "RATE_LIMITED");
+      if (items.length > 1 && allRateLimited) {
+        const names = [...new Set(items.map((item) => item.source))];
+        showToast(
+          names.length + " sumber sedang dibatasi: " + names.join(", ") + ". Aplikasi mencoba lagi otomatis.",
+          "warning"
+        );
+        return;
+      }
+      for (const item of items) showToast(item.message, item.severity || "warning");
+    }
+
+    function queueNotice(notice) {
+      if (!notice) return;
+      noticeBuffer.push(notice);
+      if (!noticeTimer) noticeTimer = window.setTimeout(flushNotices, 500);
     }
 
     function addLocalUploadControl(collectionId, paper, statusEl, saveButton) {
@@ -1032,6 +1145,7 @@ section { margin-top: 1.25rem; }
       shell.sessions.setActive(null);
       setUrlSession(null);
       shell.sources.clear();
+      resetSourceStatus([]);
       shell.sources.startLoading("Menyiapkan pencarian…", 0);
 
       let totalSources = 0;
@@ -1047,6 +1161,7 @@ section { margin-top: 1.25rem; }
           sessionId = data.session_id || null;
           totalSources = Array.isArray(data.sources) ? data.sources.length : 0;
           doneSources = 0;
+          resetSourceStatus(data.sources);
           shell.sources.setPhase(phaseText());
           shell.sources.setSkeleton(totalSources);
           progressEl.textContent = phaseText();
@@ -1054,6 +1169,7 @@ section { margin-top: 1.25rem; }
         }
         if (eventName === "source_done") {
           doneSources += 1;
+          updateSourceStatus(data.label, data.status || "ok", data.count);
           shell.sources.setPhase(phaseText());
           shell.sources.setSkeleton(Math.max(0, totalSources - doneSources));
           progressEl.textContent = phaseText();
@@ -1073,10 +1189,15 @@ section { margin-top: 1.25rem; }
         }
         if (eventName === "source_failed") {
           doneSources += 1;
+          updateSourceStatus(data.label, data.status || "failed", data.count);
           shell.sources.setPhase(phaseText());
           shell.sources.setSkeleton(Math.max(0, totalSources - doneSources));
           progressEl.textContent = phaseText();
           if (data.warning) addWarning(data.warning);
+          return;
+        }
+        if (eventName === "notice") {
+          queueNotice(data);
           return;
         }
         if (eventName === "scoring") {

@@ -18,3 +18,5 @@ citeseek/data/
 
 # Log/artifact lokal
 test_baseline.log
+logs/
+*.log

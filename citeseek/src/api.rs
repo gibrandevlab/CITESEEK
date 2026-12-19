@@ -76,21 +76,43 @@ pub async fn start_search_stream(
     let (sender, receiver) = tokio::sync::mpsc::channel::<SearchEvent>(64);
     let worker_state = state.clone();
     let worker_session_id = session_id.clone();
+    // Cancelling this token aborts pending HTTP requests in the worker when the
+    // client closes the SSE stream (user pressed "Batalkan").
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let worker_cancel = cancel.clone();
     tokio::spawn(async move {
-        crate::search::run_search_stream_job(worker_state, worker_session_id, request, sender)
+        crate::source_http::SEARCH_CANCEL
+            .scope(worker_cancel, async move {
+                crate::search::run_search_stream_job(
+                    worker_state,
+                    worker_session_id,
+                    request,
+                    sender,
+                )
+                .await;
+            })
             .await;
     });
-    let stream = futures::stream::unfold(receiver, |mut receiver| async move {
-        receiver.recv().await.map(|event| {
-            let name = event.event_name();
-            let data = serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_string());
-            let payload = format!("event: {name}\ndata: {data}\n\n");
-            (
-                Ok::<_, std::io::Error>(axum::body::Bytes::from(payload)),
-                receiver,
-            )
-        })
-    });
+    struct CancelOnDrop(tokio_util::sync::CancellationToken);
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.cancel();
+        }
+    }
+    let stream = futures::stream::unfold(
+        (receiver, CancelOnDrop(cancel)),
+        |(mut receiver, guard)| async move {
+            receiver.recv().await.map(|event| {
+                let name = event.event_name();
+                let data = serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_string());
+                let payload = format!("event: {name}\ndata: {data}\n\n");
+                (
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from(payload)),
+                    (receiver, guard),
+                )
+            })
+        },
+    );
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,

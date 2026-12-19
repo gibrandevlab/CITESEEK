@@ -7,17 +7,20 @@ use serde_json::Value;
 use crate::errors::AppError;
 use crate::models::{Paper, Source};
 use crate::papers::normalize_doi;
+use crate::source_config::{LimiterRole, limiter_config};
 use crate::source_http::{
     DEFAULT_RETRY_DELAY, DEFAULT_TIMEOUT, RateLimiter, send_with_retry, user_agent,
 };
+use crate::source_settings::SourceRuntime;
 use crate::xml::{self, XmlNode};
-
-const DEFAULT_MIN_INTERVAL_NO_KEY: Duration = Duration::from_millis(334);
-const DEFAULT_MIN_INTERVAL_WITH_KEY: Duration = Duration::from_millis(100);
 
 fn clean(text: String) -> Option<String> {
     let trimmed = text.trim().to_string();
-    if trimmed.is_empty() { None } else { Some(trimmed) }
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
 }
 
 fn node_text(node: &XmlNode, name: &str) -> Option<String> {
@@ -28,9 +31,17 @@ fn author_name(author: &XmlNode) -> Option<String> {
     if let Some(collective) = author.child("CollectiveName") {
         return clean(collective.text_content());
     }
-    let family = author.child("LastName").map(XmlNode::text_content).unwrap_or_default();
-    let given = author.child("Forename").map(XmlNode::text_content).unwrap_or_default();
-    let combined = format!("{} {}", given.trim(), family.trim()).trim().to_string();
+    let family = author
+        .child("LastName")
+        .map(XmlNode::text_content)
+        .unwrap_or_default();
+    let given = author
+        .child("Forename")
+        .map(XmlNode::text_content)
+        .unwrap_or_default();
+    let combined = format!("{} {}", given.trim(), family.trim())
+        .trim()
+        .to_string();
     clean(combined)
 }
 
@@ -72,7 +83,11 @@ fn abstract_text(article: &XmlNode) -> Option<String> {
             if text.is_empty() {
                 return None;
             }
-            match child.attr("Label").map(str::trim).filter(|label| !label.is_empty()) {
+            match child
+                .attr("Label")
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+            {
                 Some(label) => Some(format!("{label}: {text}")),
                 None => Some(text),
             }
@@ -107,7 +122,9 @@ fn find_doi(article: &XmlNode, pubmed_data: Option<&XmlNode>) -> Option<String> 
                 .is_some_and(|kind| kind.eq_ignore_ascii_case("doi"))
         })
         .find_map(|child| clean(child.text_content()));
-    from_ids.or(from_location).and_then(|doi| normalize_doi(&doi))
+    from_ids
+        .or(from_location)
+        .and_then(|doi| normalize_doi(&doi))
 }
 
 fn normalize_article(node: &XmlNode) -> Paper {
@@ -178,6 +195,8 @@ pub struct PubMedClient {
     api_key: String,
     rate_limiter: Arc<RateLimiter>,
     retry_delay: Duration,
+    contact_email: String,
+    runtime: Option<Arc<SourceRuntime>>,
 }
 
 impl PubMedClient {
@@ -192,18 +211,51 @@ impl PubMedClient {
             .build()
             .map_err(|err| AppError::Internal(format!("gagal membuat HTTP client: {err}")))?;
         let api_key = api_key.into();
-        let interval = if api_key.trim().is_empty() {
-            DEFAULT_MIN_INTERVAL_NO_KEY
-        } else {
-            DEFAULT_MIN_INTERVAL_WITH_KEY
-        };
+        let has_key = !api_key.trim().is_empty();
         Ok(Self {
             http,
             base_url: base_url.into().trim_end_matches('/').to_string(),
             api_key,
-            rate_limiter: Arc::new(RateLimiter::new(interval)),
+            rate_limiter: Arc::new(RateLimiter::for_source(
+                Source::PubMed,
+                limiter_config(Source::PubMed, LimiterRole::Primary, has_key, false, None),
+                has_key,
+            )),
             retry_delay: DEFAULT_RETRY_DELAY,
+            contact_email: contact_email.trim().to_string(),
+            runtime: None,
         })
+    }
+
+    pub fn with_runtime(mut self, runtime: Arc<SourceRuntime>) -> Self {
+        self.runtime = Some(runtime);
+        self.refresh_limits();
+        self
+    }
+
+    pub fn refresh_limits(&self) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let has_key = runtime.snapshot().has_key(Source::PubMed);
+        self.rate_limiter.reconfigure(
+            limiter_config(Source::PubMed, LimiterRole::Primary, has_key, false, None),
+            has_key,
+        );
+    }
+
+    fn current_key(&self) -> String {
+        match &self.runtime {
+            Some(runtime) => runtime.snapshot().ncbi_api_key.trim().to_string(),
+            None => self.api_key.trim().to_string(),
+        }
+    }
+
+    fn current_email(&self) -> String {
+        match &self.runtime {
+            Some(runtime) => runtime.snapshot().contact_email.trim().to_string(),
+            None => self.contact_email.trim().to_string(),
+        }
     }
 
     pub fn with_retry_delay(mut self, delay: Duration) -> Self {
@@ -212,27 +264,34 @@ impl PubMedClient {
     }
 
     pub fn with_min_interval(mut self, interval: Duration) -> Self {
-        self.rate_limiter = Arc::new(RateLimiter::new(interval));
+        self.rate_limiter = Arc::new(RateLimiter::for_source(
+            Source::PubMed,
+            crate::source_config::LimiterConfig::new(interval, 1, 1, None),
+            false,
+        ));
         self
     }
 
     pub async fn search(&self, query: &str, retmax: usize) -> Result<Vec<Paper>, AppError> {
+        let api_key = self.current_key();
+        let email = self.current_email();
         let mut esearch_params = vec![
             ("db", "pubmed".to_string()),
             ("term", query.to_string()),
             ("retmode", "json".to_string()),
             ("retmax", retmax.to_string()),
+            ("tool", "CiteSeek".to_string()),
         ];
-        if !self.api_key.trim().is_empty() {
-            esearch_params.push(("api_key", self.api_key.clone()));
+        if !email.is_empty() {
+            esearch_params.push(("email", email.clone()));
+        }
+        if !api_key.is_empty() {
+            esearch_params.push(("api_key", api_key.clone()));
         }
         let esearch_url = format!("{}/entrez/eutils/esearch.fcgi", self.base_url);
-        let response = send_with_retry(
-            &self.rate_limiter,
-            self.retry_delay,
-            "PubMed",
-            || self.http.get(&esearch_url).query(&esearch_params),
-        )
+        let response = send_with_retry(&self.rate_limiter, self.retry_delay, "PubMed", || {
+            self.http.get(&esearch_url).query(&esearch_params)
+        })
         .await?;
         let value = response
             .json::<Value>()
@@ -256,17 +315,18 @@ impl PubMedClient {
             ("db", "pubmed".to_string()),
             ("id", ids.join(",")),
             ("retmode", "xml".to_string()),
+            ("tool", "CiteSeek".to_string()),
         ];
-        if !self.api_key.trim().is_empty() {
-            efetch_params.push(("api_key", self.api_key.clone()));
+        if !email.is_empty() {
+            efetch_params.push(("email", email.clone()));
+        }
+        if !api_key.is_empty() {
+            efetch_params.push(("api_key", api_key.clone()));
         }
         let efetch_url = format!("{}/entrez/eutils/efetch.fcgi", self.base_url);
-        let response = send_with_retry(
-            &self.rate_limiter,
-            self.retry_delay,
-            "PubMed",
-            || self.http.get(&efetch_url).query(&efetch_params),
-        )
+        let response = send_with_retry(&self.rate_limiter, self.retry_delay, "PubMed", || {
+            self.http.get(&efetch_url).query(&efetch_params)
+        })
         .await?;
         let body = response
             .text()
@@ -368,10 +428,7 @@ mod tests {
             .and(query_param("retmode", "json"))
             .and(query_param("retmax", "10"))
             .and(query_param("api_key", "ncbi-key"))
-            .and(header(
-                "user-agent",
-                crate::source_http::USER_AGENT,
-            ))
+            .and(header("user-agent", crate::source_http::USER_AGENT))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "esearchresult": {"idlist": ["12345"]}
             })))

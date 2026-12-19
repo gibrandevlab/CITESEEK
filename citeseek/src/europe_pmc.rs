@@ -7,16 +7,22 @@ use serde::Deserialize;
 use crate::errors::AppError;
 use crate::models::{Paper, Source};
 use crate::papers::normalize_doi;
+use crate::source_config::{EUROPE_PMC_PAGE_SIZE_MAX, LimiterRole, limiter_config};
+use crate::source_error::{ErrorKind, SourceError};
 use crate::source_http::{
     DEFAULT_RETRY_DELAY, DEFAULT_TIMEOUT, RateLimiter, send_with_retry, user_agent,
 };
-
-const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Deserialize)]
 struct SearchResponse {
     #[serde(rename = "resultList", default)]
     result_list: ResultList,
+    #[serde(rename = "errCode")]
+    err_code: Option<String>,
+    #[serde(rename = "errMsg")]
+    err_msg: Option<String>,
+    #[serde(rename = "nextCursorMark")]
+    next_cursor_mark: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -62,7 +68,11 @@ struct FullTextUrl {
 fn clean(value: Option<String>) -> Option<String> {
     value.and_then(|text| {
         let trimmed = text.trim().to_string();
-        if trimmed.is_empty() { None } else { Some(trimmed) }
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
     })
 }
 
@@ -87,21 +97,15 @@ fn normalize_item(item: EuropePmcItem) -> Paper {
     } else {
         id.map(|id| format!("https://europepmc.org/article/{id}"))
     };
-    let pdf_from_list = item
-        .full_text_url_list
-        .and_then(|list| {
-            list.full_text_url.into_iter().find_map(|entry| {
-                let is_pdf = entry
-                    .document_style
-                    .as_deref()
-                    .is_some_and(|style| style.eq_ignore_ascii_case("pdf"));
-                if is_pdf {
-                    clean(entry.url)
-                } else {
-                    None
-                }
-            })
-        });
+    let pdf_from_list = item.full_text_url_list.and_then(|list| {
+        list.full_text_url.into_iter().find_map(|entry| {
+            let is_pdf = entry
+                .document_style
+                .as_deref()
+                .is_some_and(|style| style.eq_ignore_ascii_case("pdf"));
+            if is_pdf { clean(entry.url) } else { None }
+        })
+    });
     let pdf_url = pdf_from_list.or_else(|| {
         if item
             .has_pdf
@@ -147,10 +151,7 @@ pub struct EuropePmcClient {
 }
 
 impl EuropePmcClient {
-    pub fn new(
-        base_url: impl Into<String>,
-        contact_email: &str,
-    ) -> Result<Self, AppError> {
+    pub fn new(base_url: impl Into<String>, contact_email: &str) -> Result<Self, AppError> {
         let http = reqwest::Client::builder()
             .timeout(DEFAULT_TIMEOUT)
             .user_agent(user_agent(contact_email))
@@ -159,7 +160,11 @@ impl EuropePmcClient {
         Ok(Self {
             http,
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            rate_limiter: Arc::new(RateLimiter::new(DEFAULT_MIN_INTERVAL)),
+            rate_limiter: Arc::new(RateLimiter::for_source(
+                Source::EuropePmc,
+                limiter_config(Source::EuropePmc, LimiterRole::Primary, false, false, None),
+                false,
+            )),
             retry_delay: DEFAULT_RETRY_DELAY,
         })
     }
@@ -170,36 +175,100 @@ impl EuropePmcClient {
     }
 
     pub fn with_min_interval(mut self, interval: Duration) -> Self {
-        self.rate_limiter = Arc::new(RateLimiter::new(interval));
+        self.rate_limiter = Arc::new(RateLimiter::for_source(
+            Source::EuropePmc,
+            crate::source_config::LimiterConfig::new(interval, 1, 1, None),
+            false,
+        ));
         self
     }
 
     pub async fn search(&self, query: &str, page_size: usize) -> Result<Vec<Paper>, AppError> {
+        let (papers, _) = self.search_page(query, page_size, None).await?;
+        Ok(papers)
+    }
+
+    /// One page of `/search`. Pass the previous `nextCursorMark` for deep
+    /// paging (plain page numbers stop at a few thousand results).
+    pub async fn search_page(
+        &self,
+        query: &str,
+        page_size: usize,
+        cursor_mark: Option<&str>,
+    ) -> Result<(Vec<Paper>, Option<String>), AppError> {
         let url = format!("{}/europepmc/webservices/rest/search", self.base_url);
-        let params = [
+        let mut params = vec![
             ("query", query.to_string()),
             ("format", "json".to_string()),
-            ("pageSize", page_size.to_string()),
+            (
+                "pageSize",
+                page_size.min(EUROPE_PMC_PAGE_SIZE_MAX).to_string(),
+            ),
             ("resultType", "core".to_string()),
         ];
-        let response = send_with_retry(
-            &self.rate_limiter,
-            self.retry_delay,
-            "Europe PMC",
-            || self.http.get(&url).query(&params),
-        )
-        .await?;
-        let parsed = response
-            .json::<SearchResponse>()
-            .await
-            .map_err(|err| AppError::InvalidResponse(format!("Europe PMC JSON: {err}")))?;
-        Ok(parsed
-            .result_list
-            .result
-            .into_iter()
-            .map(normalize_item)
-            .filter(|paper| !paper.title.is_empty() || paper.id.is_some())
-            .collect())
+        if let Some(cursor) = cursor_mark {
+            params.push(("cursorMark", cursor.to_string()));
+        }
+        // Europe PMC can report errors with HTTP 200 and an errCode field, so
+        // retryable body errors are handled in this loop as well.
+        let mut attempt: u32 = 0;
+        loop {
+            let response =
+                send_with_retry(&self.rate_limiter, self.retry_delay, "Europe PMC", || {
+                    self.http.get(&url).query(&params)
+                })
+                .await?;
+            let body = response
+                .text()
+                .await
+                .map_err(|err| AppError::InvalidResponse(format!("Europe PMC JSON: {err}")))?;
+            let parsed: SearchResponse = serde_json::from_str(&body)
+                .map_err(|err| AppError::InvalidResponse(format!("Europe PMC JSON: {err}")))?;
+            if let Some(code) = parsed.err_code.as_deref().filter(|code| !code.is_empty()) {
+                let kind = classify_err_code(code);
+                let message = format!(
+                    "Europe PMC errCode {code}: {}",
+                    parsed.err_msg.as_deref().unwrap_or("tanpa pesan")
+                );
+                if kind.is_retryable() && attempt < crate::source_config::MAX_RETRIES {
+                    let delay = crate::source_error::backoff_delay(self.retry_delay, attempt);
+                    crate::source_http::sleep_or_cancel(delay, "Europe PMC", Source::EuropePmc)
+                        .await?;
+                    attempt += 1;
+                    continue;
+                }
+                let source_error = SourceError::new(Source::EuropePmc, kind, message);
+                if let Some((severity, text)) =
+                    crate::source_error::notification_for(Source::EuropePmc, kind, false)
+                {
+                    crate::source_log::push_notice(Source::EuropePmc, kind, severity, text);
+                }
+                return Err(AppError::Source(Box::new(source_error)));
+            }
+            let papers = parsed
+                .result_list
+                .result
+                .into_iter()
+                .map(normalize_item)
+                .filter(|paper| !paper.title.is_empty() || paper.id.is_some())
+                .collect();
+            return Ok((papers, parsed.next_cursor_mark));
+        }
+    }
+}
+
+fn classify_err_code(code: &str) -> ErrorKind {
+    let lower = code.to_ascii_lowercase();
+    if lower.contains("rate") || lower.contains("limit") || lower.contains("429") {
+        ErrorKind::RateLimited
+    } else if lower.contains("auth") || lower.contains("401") || lower.contains("403") {
+        ErrorKind::AuthRequired
+    } else if lower.contains("not found") || lower.contains("404") {
+        ErrorKind::NotFound
+    } else if lower.contains("bad") || lower.contains("400") || lower.contains("query") {
+        ErrorKind::BadRequest
+    } else {
+        ErrorKind::ServerError
     }
 }
 
@@ -265,7 +334,10 @@ mod tests {
         assert_eq!(papers.len(), 2);
         let first = &papers[0];
         assert_eq!(first.title, "Kafein dan memori");
-        assert_eq!(first.authors, vec!["Rahma A".to_string(), "Santoso B".to_string()]);
+        assert_eq!(
+            first.authors,
+            vec!["Rahma A".to_string(), "Santoso B".to_string()]
+        );
         assert_eq!(first.journal.as_deref(), Some("Journal of Tests"));
         assert_eq!(first.year, Some(2024));
         assert_eq!(first.doi.as_deref(), Some("10.1234/abc"));

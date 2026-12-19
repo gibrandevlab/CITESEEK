@@ -2,18 +2,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::StatusCode;
 use serde::Deserialize;
 
 use crate::errors::AppError;
 use crate::models::{Paper, Source};
 use crate::papers::normalize_doi;
+use crate::source_config::{LimiterConfig, LimiterRole, limiter_config};
 use crate::source_http::{
-    DEFAULT_RETRY_DELAY, DEFAULT_TIMEOUT, RateLimiter, send_with_retry, user_agent,
+    DEFAULT_RETRY_DELAY, DEFAULT_TIMEOUT, RateLimiter, send_with_retry, user_agent_with_contact,
 };
-
-const MAX_RETRIES: u32 = 3;
-const RETRY_DELAY: Duration = Duration::from_millis(500);
+use crate::source_settings::SourceRuntime;
 
 #[derive(Debug, Deserialize)]
 struct CrossrefResponse {
@@ -63,7 +61,11 @@ struct Issued {
 fn non_empty(value: Option<String>) -> Option<String> {
     value.and_then(|text| {
         let trimmed = text.trim().to_string();
-        if trimmed.is_empty() { None } else { Some(trimmed) }
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
     })
 }
 
@@ -113,9 +115,12 @@ fn normalize_work(work: CrossrefWork, requested_doi: Option<&str>) -> Paper {
         .container_title
         .into_iter()
         .find(|value| !value.trim().is_empty());
-    let year = work
-        .issued
-        .and_then(|issued| issued.date_parts.first().and_then(|parts| parts.first().copied()));
+    let year = work.issued.and_then(|issued| {
+        issued
+            .date_parts
+            .first()
+            .and_then(|parts| parts.first().copied())
+    });
     let abstract_text = work.r#abstract.and_then(|text| {
         let cleaned = strip_markup(&text);
         non_empty(Some(cleaned))
@@ -137,10 +142,6 @@ fn normalize_work(work: CrossrefWork, requested_doi: Option<&str>) -> Paper {
     }
 }
 
-fn retryable(status: StatusCode) -> bool {
-    status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
-}
-
 /// Fetch bibliographic metadata for one DOI from Crossref. Used by the upload
 /// endpoint; Crossref as a search source is added in a later milestone.
 pub async fn lookup_doi(
@@ -149,45 +150,55 @@ pub async fn lookup_doi(
     doi: &str,
     contact_email: &str,
 ) -> Result<Option<Paper>, AppError> {
-    let normalized = normalize_doi(doi)
-        .ok_or_else(|| AppError::BadRequest("DOI tidak valid".to_string()))?;
+    use std::sync::OnceLock;
+    // One shared queue for every DOI lookup, configured for the Crossref
+    // public pool (5 req/s is safe even when the polite pool applies).
+    static DOI_LIMITER: OnceLock<RateLimiter> = OnceLock::new();
+    let limiter = DOI_LIMITER.get_or_init(|| {
+        RateLimiter::for_source(
+            Source::Crossref,
+            limiter_config(
+                Source::Crossref,
+                LimiterRole::CrossrefDoi,
+                false,
+                false,
+                None,
+            ),
+            false,
+        )
+    });
+    let normalized =
+        normalize_doi(doi).ok_or_else(|| AppError::BadRequest("DOI tidak valid".to_string()))?;
     let mut url = reqwest::Url::parse(base_url)
         .map_err(|err| AppError::Config(format!("CROSSREF_BASE_URL tidak valid: {err}")))?;
     let prefix = url.path().trim_end_matches('/').to_string();
     url.set_path(&format!("{prefix}/works/{normalized}"));
     if !contact_email.trim().is_empty() {
-        url.query_pairs_mut().append_pair("mailto", contact_email.trim());
+        url.query_pairs_mut()
+            .append_pair("mailto", contact_email.trim());
     }
-    let user_agent = user_agent(contact_email);
-    for attempt in 0..=MAX_RETRIES {
-        let response = http
-            .get(url.clone())
+    let user_agent = user_agent_with_contact(contact_email);
+    let response = match send_with_retry(limiter, DEFAULT_RETRY_DELAY, "Crossref", || {
+        http.get(url.clone())
             .header(reqwest::header::USER_AGENT, &user_agent)
-            .send()
-            .await
-            .map_err(|err| AppError::External(format!("Crossref gagal dihubungi: {err}")))?;
-        let status = response.status();
-        if status == StatusCode::NOT_FOUND {
+    })
+    .await
+    {
+        Ok(response) => response,
+        Err(AppError::Source(source_error))
+            if source_error.kind == crate::source_error::ErrorKind::NotFound =>
+        {
             return Ok(None);
         }
-        if retryable(status) && attempt < MAX_RETRIES {
-            tokio::time::sleep(RETRY_DELAY * (1u32 << attempt)).await;
-            continue;
-        }
-        if !status.is_success() {
-            return Err(AppError::External(format!(
-                "Crossref mengembalikan HTTP {status}"
-            )));
-        }
-        let parsed = response
-            .json::<CrossrefResponse>()
-            .await
-            .map_err(|err| AppError::InvalidResponse(format!("respons Crossref: {err}")))?;
-        return Ok(parsed
-            .message
-            .map(|work| normalize_work(work, Some(&normalized))));
-    }
-    Err(AppError::External("Crossref gagal setelah beberapa percobaan".to_string()))
+        Err(err) => return Err(err),
+    };
+    let parsed = response
+        .json::<CrossrefResponse>()
+        .await
+        .map_err(|err| AppError::InvalidResponse(format!("respons Crossref: {err}")))?;
+    Ok(parsed
+        .message
+        .map(|work| normalize_work(work, Some(&normalized))))
 }
 
 const CROSSREF_SELECT: &str = "DOI,title,author,container-title,issued,abstract,URL";
@@ -201,31 +212,66 @@ pub struct CrossrefClient {
     contact_email: String,
     rate_limiter: Arc<RateLimiter>,
     retry_delay: Duration,
+    runtime: Option<Arc<SourceRuntime>>,
 }
 
 impl CrossrefClient {
-    pub fn new(
-        base_url: impl Into<String>,
-        contact_email: &str,
-    ) -> Result<Self, AppError> {
+    pub fn new(base_url: impl Into<String>, contact_email: &str) -> Result<Self, AppError> {
+        let email = contact_email.trim().to_string();
         let http = reqwest::Client::builder()
             .timeout(DEFAULT_TIMEOUT)
-            .user_agent(user_agent(contact_email))
+            .user_agent(user_agent_with_contact(&email))
             .build()
             .map_err(|err| AppError::Internal(format!("gagal membuat HTTP client: {err}")))?;
-        let email = contact_email.trim().to_string();
-        let interval = if email.is_empty() {
-            Duration::from_secs(1)
-        } else {
-            Duration::from_millis(334)
-        };
+        let polite = !email.is_empty();
         Ok(Self {
             http,
             base_url: base_url.into().trim_end_matches('/').to_string(),
             contact_email: email,
-            rate_limiter: Arc::new(RateLimiter::new(interval)),
+            rate_limiter: Arc::new(RateLimiter::for_source(
+                Source::Crossref,
+                limiter_config(
+                    Source::Crossref,
+                    LimiterRole::CrossrefQuery,
+                    false,
+                    polite,
+                    None,
+                ),
+                false,
+            )),
             retry_delay: DEFAULT_RETRY_DELAY,
+            runtime: None,
         })
+    }
+
+    pub fn with_runtime(mut self, runtime: Arc<SourceRuntime>) -> Self {
+        self.runtime = Some(runtime);
+        self.refresh_limits();
+        self
+    }
+
+    pub fn refresh_limits(&self) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let polite = !runtime.snapshot().contact_email.trim().is_empty();
+        self.rate_limiter.reconfigure(
+            limiter_config(
+                Source::Crossref,
+                LimiterRole::CrossrefQuery,
+                false,
+                polite,
+                None,
+            ),
+            false,
+        );
+    }
+
+    fn current_email(&self) -> String {
+        match &self.runtime {
+            Some(runtime) => runtime.snapshot().contact_email.trim().to_string(),
+            None => self.contact_email.trim().to_string(),
+        }
     }
 
     pub fn with_retry_delay(mut self, delay: Duration) -> Self {
@@ -234,28 +280,35 @@ impl CrossrefClient {
     }
 
     pub fn with_min_interval(mut self, interval: Duration) -> Self {
-        self.rate_limiter = Arc::new(RateLimiter::new(interval));
+        self.rate_limiter = Arc::new(RateLimiter::for_source(
+            Source::Crossref,
+            LimiterConfig::new(interval, 1, 1, None),
+            false,
+        ));
         self
     }
 
     pub async fn search(&self, query: &str, rows: usize) -> Result<Vec<Paper>, AppError> {
+        let email = self.current_email();
         let mut params: Vec<(&str, String)> = vec![
             ("query", query.to_string()),
             ("filter", "type:journal-article".to_string()),
             ("rows", rows.to_string()),
             ("select", CROSSREF_SELECT.to_string()),
         ];
-        if !self.contact_email.is_empty() {
-            params.push(("mailto", self.contact_email.clone()));
+        if !email.is_empty() {
+            params.push(("mailto", email.clone()));
         }
+        let user_agent = user_agent_with_contact(&email);
         let url = format!("{}/works", self.base_url);
-        let response = send_with_retry(
-            &self.rate_limiter,
-            self.retry_delay,
-            "Crossref",
-            || self.http.get(&url).query(&params),
-        )
+        let response = send_with_retry(&self.rate_limiter, self.retry_delay, "Crossref", || {
+            self.http
+                .get(&url)
+                .query(&params)
+                .header(reqwest::header::USER_AGENT, &user_agent)
+        })
         .await?;
+        apply_crossref_headers(&self.rate_limiter, response.headers());
         let parsed = response
             .json::<CrossrefListResponse>()
             .await
@@ -269,6 +322,45 @@ impl CrossrefClient {
                     .collect()
             })
             .unwrap_or_default())
+    }
+}
+
+/// Parse a header such as `1s`, `60s`, or plain seconds.
+fn parse_interval_header(raw: &str) -> Option<Duration> {
+    let raw = raw.trim().to_ascii_lowercase();
+    if let Ok(seconds) = raw.parse::<u64>() {
+        return Some(Duration::from_secs(seconds.max(1)));
+    }
+    let (number, unit) = raw.split_at(raw.find(|c: char| !c.is_ascii_digit()).unwrap_or(raw.len()));
+    let value: f64 = number.parse().ok()?;
+    match unit.trim() {
+        "ms" => Some(Duration::from_millis((value as u64).max(1))),
+        "s" | "sec" | "seconds" => Some(Duration::from_secs_f64(value.max(0.001))),
+        "m" | "min" | "minutes" => Some(Duration::from_secs_f64((value * 60.0).max(0.001))),
+        _ => None,
+    }
+}
+
+fn apply_crossref_headers(limiter: &RateLimiter, headers: &reqwest::header::HeaderMap) {
+    let header_str = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let limit = header_str("x-rate-limit-limit").and_then(|v| v.parse::<u64>().ok());
+    let interval = header_str("x-rate-limit-interval").and_then(parse_interval_header);
+    let concurrency = header_str("x-concurrency-limit").and_then(|v| v.parse::<usize>().ok());
+    let spacing = match (limit, interval) {
+        (Some(limit), Some(interval)) if limit > 0 => {
+            let millis = (interval.as_millis() as u64 / limit).max(1);
+            Some(Duration::from_millis(millis))
+        }
+        _ => None,
+    };
+    if spacing.is_some() || concurrency.is_some() {
+        limiter.apply_provider_limits(spacing, concurrency);
     }
 }
 
@@ -341,10 +433,13 @@ mod tests {
             .and(query_param("filter", "type:journal-article"))
             .and(query_param("rows", "10"))
             .and(query_param("mailto", "test@example.org"))
-            .and(query_param("select", "DOI,title,author,container-title,issued,abstract,URL"))
+            .and(query_param(
+                "select",
+                "DOI,title,author,container-title,issued,abstract,URL",
+            ))
             .and(header(
                 "user-agent",
-                crate::source_http::USER_AGENT,
+                crate::source_http::user_agent_with_contact("test@example.org"),
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "status": "ok",

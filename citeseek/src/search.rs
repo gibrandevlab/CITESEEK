@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 
 use futures::stream::{self, StreamExt};
 
+use crate::AppState;
 use crate::answer::SourceGroup;
 use crate::embeddings::EmbeddingClient;
 use crate::errors::AppError;
@@ -17,7 +18,6 @@ use crate::query_lang::{self, QueryLang};
 use crate::sessions;
 use crate::store;
 use crate::vector::{InMemoryVectorStore, VectorRecord, VectorStore};
-use crate::AppState;
 
 const MAX_RANKED_PAPERS: usize = 25;
 const MAX_CONCURRENT_SOURCE_CALLS: usize = 4;
@@ -68,11 +68,27 @@ pub enum SearchEvent {
         papers: Vec<Paper>,
         #[serde(default)]
         warning: Option<String>,
+        /// ok | limited | failed (for the per-source status indicator).
+        #[serde(default)]
+        status: Option<String>,
+        /// Number of papers returned by this source before de-duplication.
+        #[serde(default)]
+        count: Option<usize>,
     },
     SourceFailed {
         source: String,
         label: String,
         warning: String,
+        #[serde(default)]
+        status: Option<String>,
+        #[serde(default)]
+        count: Option<usize>,
+    },
+    Notice {
+        source: String,
+        kind: String,
+        severity: String,
+        message: String,
     },
     Scoring {
         candidates: usize,
@@ -93,6 +109,7 @@ impl SearchEvent {
             SearchEvent::Started { .. } => "started",
             SearchEvent::SourceDone { .. } => "source_done",
             SearchEvent::SourceFailed { .. } => "source_failed",
+            SearchEvent::Notice { .. } => "notice",
             SearchEvent::Scoring { .. } => "scoring",
             SearchEvent::Final { .. } => "final",
             SearchEvent::Error { .. } => "error",
@@ -126,6 +143,64 @@ async fn search_source(
         Source::Doaj => state.doaj.search(query, 10).await,
         Source::Upload => Ok(Vec::new()),
     }
+}
+
+/// Wrap a source call with the local SQLite cache (24h TTL for queries) so
+/// repeated searches do not spend provider quota.
+async fn search_source_cached(
+    state: &AppState,
+    source: Source,
+    query: &str,
+    use_cache: bool,
+) -> Result<Vec<Paper>, AppError> {
+    if crate::source_http::is_cancelled() {
+        return Err(AppError::Source(Box::new(
+            crate::source_error::SourceError::new(
+                source,
+                crate::source_error::ErrorKind::Cancelled,
+                "pencarian dibatalkan",
+            ),
+        )));
+    }
+    let key = query_dedup_key(query);
+    if use_cache
+        && let Ok(Some(json)) = sqlx::query_scalar::<_, String>(
+            "SELECT papers_json FROM source_cache \
+             WHERE source = ? AND query_key = ? AND expires_at > strftime('%s','now')",
+        )
+        .bind(source.as_str())
+        .bind(&key)
+        .fetch_optional(&state.db)
+        .await
+        && let Ok(papers) = serde_json::from_str::<Vec<Paper>>(&json)
+    {
+        return Ok(papers);
+    }
+    let papers = search_source(state, source, query).await?;
+    if use_cache {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_secs() as i64)
+            .unwrap_or(0);
+        let expires = now + 24 * 60 * 60;
+        if let Ok(json) = serde_json::to_string(&papers) {
+            let _ = sqlx::query(
+                "INSERT INTO source_cache (source, query_key, papers_json, created_at, expires_at) \
+                 VALUES (?, ?, ?, ?, ?) \
+                 ON CONFLICT(source, query_key) DO UPDATE SET \
+                 papers_json = excluded.papers_json, created_at = excluded.created_at, \
+                 expires_at = excluded.expires_at",
+            )
+            .bind(source.as_str())
+            .bind(&key)
+            .bind(json)
+            .bind(now)
+            .bind(expires)
+            .execute(&state.db)
+            .await;
+        }
+    }
+    Ok(papers)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -240,12 +315,9 @@ pub(crate) fn build_source_tasks(
             }
             for query in queries {
                 let key = query_dedup_key(&query);
-                if !tasks
-                    .iter()
-                    .any(|(existing_source, existing)| {
-                        existing_source == source && query_dedup_key(existing) == key
-                    })
-                {
+                if !tasks.iter().any(|(existing_source, existing)| {
+                    existing_source == source && query_dedup_key(existing) == key
+                }) {
                     tasks.push((*source, query));
                 }
             }
@@ -266,7 +338,13 @@ fn query_dedup_key(query: &str) -> String {
 
 /// One warning line per failed source; full per-query errors stay in logs.
 fn collapse_source_failure(source: Source, errors: &[String]) -> String {
-    let rate_limited = errors.iter().any(|error| error.contains("HTTP 429"));
+    let rate_limited = errors.iter().any(|error| {
+        error.contains("HTTP 429")
+            || error.contains("HTTP 409")
+            || error.contains("kuota")
+            || error.contains("circuit breaker")
+            || error.contains("dibatasi")
+    });
     let count = errors.len();
     if rate_limited {
         format!(
@@ -280,6 +358,23 @@ fn collapse_source_failure(source: Source, errors: &[String]) -> String {
             source_label(source),
             count
         )
+    }
+}
+
+/// Status shown next to a source after it finishes: ok, limited, or failed.
+fn source_status(errors: &[String]) -> &'static str {
+    if errors.is_empty() {
+        "ok"
+    } else if errors.iter().any(|error| {
+        error.contains("HTTP 429")
+            || error.contains("HTTP 409")
+            || error.contains("kuota")
+            || error.contains("dibatasi")
+            || error.contains("circuit breaker")
+    }) {
+        "limited"
+    } else {
+        "failed"
     }
 }
 
@@ -395,6 +490,7 @@ struct SourceOutcome {
     papers: Vec<Paper>,
     errors: Vec<String>,
     attempts: usize,
+    cancelled: bool,
 }
 
 /// Papers from one source that have not been sent in an earlier `source_done`
@@ -408,9 +504,7 @@ fn incremental_new_papers(
     for paper in papers {
         let doi_key = paper.doi.as_deref().and_then(papers::normalize_doi);
         let title_key = papers::normalized_title(&paper.title);
-        let duplicate = doi_key
-            .as_ref()
-            .is_some_and(|key| seen_dois.contains(key))
+        let duplicate = doi_key.as_ref().is_some_and(|key| seen_dois.contains(key))
             || (!title_key.is_empty() && seen_titles.contains(&title_key));
         if duplicate {
             continue;
@@ -443,6 +537,7 @@ async fn run_search_inner(
     }
     let sources: Vec<SourceDescriptor> = SEARCH_SOURCES
         .iter()
+        .filter(|source| state.source_runtime.enabled(**source))
         .map(|source| SourceDescriptor {
             id: source.as_str().to_string(),
             label: source_label(*source).to_string(),
@@ -453,13 +548,18 @@ async fn run_search_inner(
         SearchEvent::Started {
             session_id: session_id.to_string(),
             question: question.clone(),
-            sources,
+            sources: sources.clone(),
         },
     )
     .await;
     let mut warnings: Vec<String> = Vec::new();
 
-    progress(state, job_id, "memperluas pertanyaan dan menyiapkan varian EN/ID").await;
+    progress(
+        state,
+        job_id,
+        "memperluas pertanyaan dan menyiapkan varian EN/ID",
+    )
+    .await;
     let detected_language = query_lang::detect_language(&question);
     let expansion = match state.llm.expand_queries(&question, 4).await {
         Ok(expansion) => expansion,
@@ -470,8 +570,11 @@ async fn run_search_inner(
             QueryExpansion::default()
         }
     };
-    let (tasks, used_fallback) =
-        build_source_tasks(&expansion, detected_language, &question);
+    let (tasks, used_fallback) = build_source_tasks(&expansion, detected_language, &question);
+    let tasks: Vec<(Source, String)> = tasks
+        .into_iter()
+        .filter(|(source, _)| state.source_runtime.enabled(*source))
+        .collect();
     if used_fallback {
         warnings.push(
             "terjemahan query EN/ID tidak tersedia; memakai query asli untuk sumber tersebut"
@@ -483,16 +586,13 @@ async fn run_search_inner(
     // source_done/source_failed event with its collapsed warning.
     let mut grouped: Vec<(Source, Vec<String>)> = Vec::new();
     for (source, query) in tasks {
-        if let Some((_, queries)) = grouped
-            .iter_mut()
-            .find(|(existing, _)| *existing == source)
-        {
+        if let Some((_, queries)) = grouped.iter_mut().find(|(existing, _)| *existing == source) {
             queries.push(query);
         } else {
             grouped.push((source, vec![query]));
         }
     }
-    let total_sources = SEARCH_SOURCES.len();
+    let total_sources = sources.len();
     let task_count: usize = grouped.iter().map(|(_, queries)| queries.len()).sum();
     progress(
         state,
@@ -503,15 +603,30 @@ async fn run_search_inner(
         ),
     )
     .await;
+    let use_cache = !request.rerun;
     let outcomes: Vec<SourceOutcome> = stream::iter(grouped)
         .map(|(source, queries)| async move {
             let mut papers = Vec::new();
             let mut errors = Vec::new();
+            let mut cancelled = false;
             let attempts = queries.len();
             for query in queries {
-                match search_source(state, source, &query).await {
+                if crate::source_http::is_cancelled() {
+                    cancelled = true;
+                    break;
+                }
+                match search_source_cached(state, source, &query, use_cache).await {
                     Ok(mut found) => papers.append(&mut found),
                     Err(err) => {
+                        if matches!(
+                            &err,
+                            AppError::Source(source_error)
+                                if source_error.kind
+                                    == crate::source_error::ErrorKind::Cancelled
+                        ) {
+                            cancelled = true;
+                            break;
+                        }
                         tracing::warn!(
                             source = source_label(source),
                             query = %truncate_chars(&query, 120),
@@ -527,11 +642,15 @@ async fn run_search_inner(
                 papers,
                 errors,
                 attempts,
+                cancelled,
             }
         })
         .buffer_unordered(MAX_CONCURRENT_SOURCE_CALLS)
         .collect()
         .await;
+    if crate::source_http::is_cancelled() || outcomes.iter().any(|outcome| outcome.cancelled) {
+        return Err(AppError::BadRequest("pencarian dibatalkan".to_string()));
+    }
 
     let mut papers_found: Vec<Paper> = Vec::new();
     let mut total_attempts = 0usize;
@@ -549,23 +668,23 @@ async fn run_search_inner(
         if let Some(warning) = &warning {
             warnings.push(warning.clone());
         }
-        let new_papers =
-            incremental_new_papers(&outcome.papers, &mut seen_dois, &mut seen_titles);
+        let new_papers = incremental_new_papers(&outcome.papers, &mut seen_dois, &mut seen_titles);
         let source = outcome.source.as_str().to_string();
         let label = source_label(outcome.source).to_string();
         let all_failed = outcome.attempts > 0
             && outcome.errors.len() == outcome.attempts
             && outcome.papers.is_empty();
         if all_failed {
-            let warning = warning.unwrap_or_else(|| {
-                collapse_source_failure(outcome.source, &outcome.errors)
-            });
+            let warning =
+                warning.unwrap_or_else(|| collapse_source_failure(outcome.source, &outcome.errors));
             emit(
                 events,
                 SearchEvent::SourceFailed {
                     source,
                     label,
                     warning,
+                    status: Some(source_status(&outcome.errors).to_string()),
+                    count: Some(outcome.papers.len()),
                 },
             )
             .await;
@@ -577,11 +696,25 @@ async fn run_search_inner(
                     label,
                     papers: new_papers,
                     warning,
+                    status: Some(source_status(&outcome.errors).to_string()),
+                    count: Some(outcome.papers.len()),
                 },
             )
             .await;
         }
         papers_found.extend(outcome.papers);
+    }
+    for notice in crate::source_log::drain_notices() {
+        emit(
+            events,
+            SearchEvent::Notice {
+                source: notice.source,
+                kind: notice.kind,
+                severity: notice.severity,
+                message: notice.message,
+            },
+        )
+        .await;
     }
     if total_attempts == total_failures && papers_found.is_empty() {
         return Err(AppError::External(format!(
@@ -657,17 +790,14 @@ async fn persist_search_session(
     let filters_json = serde_json::to_string(&request.filters).ok();
     let sources_json =
         serde_json::to_string(&response.sources).unwrap_or_else(|_| "[]".to_string());
-    let snapshot = match sessions::search_snapshot_json(
-        request,
-        response,
-        Some(&state.config.llm_model),
-    ) {
-        Ok(snapshot) => Some(snapshot),
-        Err(err) => {
-            tracing::warn!(error = %err, "gagal serialisasi snapshot pencarian");
-            None
-        }
-    };
+    let snapshot =
+        match sessions::search_snapshot_json(request, response, Some(&state.config.llm_model)) {
+            Ok(snapshot) => Some(snapshot),
+            Err(err) => {
+                tracing::warn!(error = %err, "gagal serialisasi snapshot pencarian");
+                None
+            }
+        };
     let paper_ids: Vec<String> = response
         .papers
         .iter()
@@ -849,7 +979,10 @@ mod tests {
     impl Respond for EmbedResponder {
         fn respond(&self, request: &Request) -> ResponseTemplate {
             let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
-            let count = body["input"].as_array().map(|input| input.len()).unwrap_or(0);
+            let count = body["input"]
+                .as_array()
+                .map(|input| input.len())
+                .unwrap_or(0);
             let data: Vec<Value> = (0..count)
                 .map(|index| json!({"index": index, "embedding": [1.0, 0.0, 0.0]}))
                 .collect();
@@ -922,25 +1055,31 @@ mod tests {
             english: vec!["q-en".to_string()],
             indonesian: vec!["q-id".to_string()],
         };
-        let (tasks, fallback) =
-            build_source_tasks(&expansion, QueryLang::Indonesian, "pertanyaan");
+        let (tasks, fallback) = build_source_tasks(&expansion, QueryLang::Indonesian, "pertanyaan");
         assert!(!fallback);
-        assert!(tasks
-            .iter()
-            .any(|(source, query)| *source == Source::OpenAlex && query == "q-en"));
-        assert!(tasks
-            .iter()
-            .any(|(source, query)| *source == Source::Doaj && query == "q-en"));
-        assert!(tasks
-            .iter()
-            .any(|(source, query)| *source == Source::Doaj && query == "q-id"));
-        assert!(!tasks
-            .iter()
-            .any(|(source, query)| *source == Source::OpenAlex && query == "q-id"));
+        assert!(
+            tasks
+                .iter()
+                .any(|(source, query)| *source == Source::OpenAlex && query == "q-en")
+        );
+        assert!(
+            tasks
+                .iter()
+                .any(|(source, query)| *source == Source::Doaj && query == "q-en")
+        );
+        assert!(
+            tasks
+                .iter()
+                .any(|(source, query)| *source == Source::Doaj && query == "q-id")
+        );
+        assert!(
+            !tasks
+                .iter()
+                .any(|(source, query)| *source == Source::OpenAlex && query == "q-id")
+        );
 
         let empty = QueryExpansion::default();
-        let (tasks, fallback) =
-            build_source_tasks(&empty, QueryLang::English, "original question");
+        let (tasks, fallback) = build_source_tasks(&empty, QueryLang::English, "original question");
         assert!(fallback);
         assert_eq!(tasks.len(), SEARCH_SOURCES.len());
         assert!(tasks.iter().all(|(_, query)| query == "original question"));
@@ -958,8 +1097,7 @@ mod tests {
             ],
             indonesian: vec!["variasi bahasa indonesia".to_string()],
         };
-        let (tasks, _) =
-            build_source_tasks(&expansion, QueryLang::English, "Original Question");
+        let (tasks, _) = build_source_tasks(&expansion, QueryLang::English, "Original Question");
         for source in [Source::Arxiv, Source::SemanticScholar] {
             let count = tasks
                 .iter()
@@ -1029,15 +1167,11 @@ mod tests {
             .respond_with(RankEmbedResponder)
             .mount(&server)
             .await;
-        let embed = EmbeddingClient::with_api_keys(server.uri(), Vec::new(), "test-model")
-            .expect("client");
-        let ranked = rank_by_embedding(
-            &embed,
-            "query",
-            vec![paper("JAUH"), paper("DEKAT")],
-        )
-        .await
-        .expect("rank");
+        let embed =
+            EmbeddingClient::with_api_keys(server.uri(), Vec::new(), "test-model").expect("client");
+        let ranked = rank_by_embedding(&embed, "query", vec![paper("JAUH"), paper("DEKAT")])
+            .await
+            .expect("rank");
         assert_eq!(ranked.papers[0].title, "DEKAT");
         assert!(ranked.papers[0].similarity.unwrap_or_default() > 0.9);
         assert_eq!(ranked.model.as_deref(), Some("test-model"));
@@ -1052,22 +1186,23 @@ mod tests {
             .respond_with(DimensionMismatchResponder)
             .mount(&server)
             .await;
-        let embed = EmbeddingClient::with_api_keys(server.uri(), Vec::new(), "test-model")
-            .expect("client");
+        let embed =
+            EmbeddingClient::with_api_keys(server.uri(), Vec::new(), "test-model").expect("client");
         let ranked = rank_by_embedding(&embed, "query", vec![paper("A"), paper("B")])
             .await
             .expect("rank");
-        assert_eq!(ranked.papers.len(), 2, "kandidat fallback tetap dikembalikan");
+        assert_eq!(
+            ranked.papers.len(),
+            2,
+            "kandidat fallback tetap dikembalikan"
+        );
         assert!(
             ranked
                 .warnings
                 .iter()
                 .any(|warning| warning.contains("another model"))
         );
-        assert!(ranked
-            .papers
-            .iter()
-            .all(|item| item.similarity.is_none()));
+        assert!(ranked.papers.iter().all(|item| item.similarity.is_none()));
     }
 
     #[tokio::test]
@@ -1153,14 +1288,14 @@ mod tests {
         assert_eq!(job.message, "selesai");
         let result: SearchResponse =
             serde_json::from_str(job.result_json.as_deref().unwrap()).unwrap();
-        assert!(result.answer.is_empty(), "pencarian tidak boleh menganalisis LLM");
+        assert!(
+            result.answer.is_empty(),
+            "pencarian tidak boleh menganalisis LLM"
+        );
         assert!(result.sources.is_empty());
         assert_eq!(result.papers.len(), 1);
         assert_eq!(result.papers[0].id.as_deref(), Some(paper_id.as_str()));
-        assert_eq!(
-            result.papers[0].pdf_url.as_deref(),
-            Some(pdf_url.as_str())
-        );
+        assert_eq!(result.papers[0].pdf_url.as_deref(), Some(pdf_url.as_str()));
         assert!(
             result
                 .warnings
@@ -1180,7 +1315,10 @@ mod tests {
             result.warnings
         );
         assert!(
-            result.warnings.iter().any(|warning| warning.contains("PubMed")),
+            result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("PubMed")),
             "peringatan sumber lain harus tetap dilaporkan: {:?}",
             result.warnings
         );
@@ -1304,15 +1442,9 @@ mod tests {
         .await
         .unwrap();
         let (sender, mut receiver) = mpsc::channel::<SearchEvent>(64);
-        let response = run_search_pipeline(
-            &state,
-            None,
-            &session_id,
-            &request,
-            Some(&sender),
-        )
-        .await
-        .unwrap();
+        let response = run_search_pipeline(&state, None, &session_id, &request, Some(&sender))
+            .await
+            .unwrap();
         drop(sender);
         let mut events = Vec::new();
         while let Some(event) = receiver.recv().await {
@@ -1335,6 +1467,7 @@ mod tests {
                 SearchEvent::Started { .. }
                     | SearchEvent::SourceDone { .. }
                     | SearchEvent::SourceFailed { .. }
+                    | SearchEvent::Notice { .. }
             )),
             "semua event sumber harus sebelum scoring"
         );
@@ -1352,7 +1485,11 @@ mod tests {
         });
         let openalex_papers = openalex_done.expect("source_done OpenAlex");
         assert_eq!(openalex_papers.len(), 2);
-        assert!(openalex_papers.iter().all(|paper| paper.similarity.is_none()));
+        assert!(
+            openalex_papers
+                .iter()
+                .all(|paper| paper.similarity.is_none())
+        );
         assert_eq!(
             response
                 .papers

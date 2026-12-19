@@ -7,15 +7,14 @@ use serde::Deserialize;
 use crate::errors::AppError;
 use crate::models::{Paper, Source};
 use crate::papers::normalize_doi;
+use crate::source_config::{LimiterRole, limiter_config};
 use crate::source_http::{
     DEFAULT_RETRY_DELAY, DEFAULT_TIMEOUT, RateLimiter, send_with_retry, user_agent,
 };
+use crate::source_settings::SourceRuntime;
 
 const FIELDS: &str =
     "title,abstract,year,venue,authors,externalIds,openAccessPdf,citationCount,url,tldr";
-const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(1000);
-/// With an API key configured the default 1s spacing can be relaxed.
-const API_KEY_MIN_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Deserialize)]
 struct SearchResponse {
@@ -62,7 +61,11 @@ struct S2Pdf {
 fn clean(value: Option<String>) -> Option<String> {
     value.and_then(|text| {
         let trimmed = text.trim().to_string();
-        if trimmed.is_empty() { None } else { Some(trimmed) }
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
     })
 }
 
@@ -79,9 +82,7 @@ fn normalize_paper(item: S2Paper) -> Paper {
         .external_ids
         .and_then(|ids| clean(ids.doi))
         .and_then(|doi| normalize_doi(&doi));
-    let pdf_url = item
-        .open_access_pdf
-        .and_then(|pdf| clean(pdf.url));
+    let pdf_url = item.open_access_pdf.and_then(|pdf| clean(pdf.url));
     let url = clean(item.url);
     let id = paper_id.map(|id| format!("s2-{id}"));
     Paper {
@@ -115,6 +116,7 @@ pub struct SemanticScholarClient {
     api_key: String,
     rate_limiter: Arc<RateLimiter>,
     retry_delay: Duration,
+    runtime: Option<Arc<SourceRuntime>>,
 }
 
 impl SemanticScholarClient {
@@ -125,11 +127,6 @@ impl SemanticScholarClient {
     ) -> Result<Self, AppError> {
         let api_key = api_key.into();
         let has_api_key = !api_key.trim().is_empty();
-        let min_interval = if has_api_key {
-            API_KEY_MIN_INTERVAL
-        } else {
-            DEFAULT_MIN_INTERVAL
-        };
         let http = reqwest::Client::builder()
             .timeout(DEFAULT_TIMEOUT)
             .user_agent(user_agent(contact_email))
@@ -139,9 +136,56 @@ impl SemanticScholarClient {
             http,
             base_url: base_url.into().trim_end_matches('/').to_string(),
             api_key,
-            rate_limiter: Arc::new(RateLimiter::sequential(min_interval)),
+            rate_limiter: Arc::new(RateLimiter::for_source(
+                Source::SemanticScholar,
+                limiter_config(
+                    Source::SemanticScholar,
+                    LimiterRole::SemanticScholar,
+                    has_api_key,
+                    false,
+                    None,
+                ),
+                has_api_key,
+            )),
             retry_delay: DEFAULT_RETRY_DELAY,
+            runtime: None,
         })
+    }
+
+    pub fn with_runtime(mut self, runtime: Arc<SourceRuntime>) -> Self {
+        self.runtime = Some(runtime);
+        self.refresh_limits();
+        self
+    }
+
+    pub fn refresh_limits(&self) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let settings = runtime.snapshot();
+        let has_key = settings.has_key(Source::SemanticScholar);
+        let interval = settings.semantic_scholar_interval();
+        self.rate_limiter.reconfigure(
+            limiter_config(
+                Source::SemanticScholar,
+                LimiterRole::SemanticScholar,
+                has_key,
+                false,
+                interval,
+            ),
+            has_key,
+        );
+    }
+
+    fn current_key(&self) -> String {
+        match &self.runtime {
+            Some(runtime) => runtime
+                .snapshot()
+                .semantic_scholar_api_key
+                .trim()
+                .to_string(),
+            None => self.api_key.trim().to_string(),
+        }
     }
 
     pub fn with_retry_delay(mut self, delay: Duration) -> Self {
@@ -161,7 +205,7 @@ impl SemanticScholarClient {
             ("limit", limit.to_string()),
             ("fields", FIELDS.to_string()),
         ];
-        let api_key = self.api_key.trim().to_string();
+        let api_key = self.current_key();
         let response = send_with_retry(
             &self.rate_limiter,
             self.retry_delay,
@@ -199,10 +243,7 @@ mod tests {
             .and(query_param("limit", "10"))
             .and(query_param("fields", FIELDS))
             .and(header("x-api-key", "s2-key"))
-            .and(header(
-                "user-agent",
-                crate::source_http::USER_AGENT,
-            ))
+            .and(header("user-agent", crate::source_http::USER_AGENT))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "total": 1,
                 "data": [{

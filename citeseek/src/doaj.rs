@@ -8,11 +8,10 @@ use serde_json::Value;
 use crate::errors::AppError;
 use crate::models::{Paper, Source};
 use crate::papers::normalize_doi;
+use crate::source_config::{DOAJ_PAGE_SIZE_MAX, LimiterRole, limiter_config};
 use crate::source_http::{
     DEFAULT_RETRY_DELAY, DEFAULT_TIMEOUT, RateLimiter, send_with_retry, user_agent,
 };
-
-const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Deserialize)]
 struct SearchResponse {
@@ -68,7 +67,11 @@ struct DoajIdentifier {
 fn clean(value: Option<String>) -> Option<String> {
     value.and_then(|text| {
         let trimmed = text.trim().to_string();
-        if trimmed.is_empty() { None } else { Some(trimmed) }
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
     })
 }
 
@@ -120,12 +123,7 @@ fn normalize_result(result: DoajResult) -> Option<Paper> {
                 .is_some_and(|kind| kind.eq_ignore_ascii_case("fulltext"))
         })
         .and_then(|link| clean(link.url.clone()))
-        .or_else(|| {
-            bibjson
-                .link
-                .iter()
-                .find_map(|link| clean(link.url.clone()))
-        });
+        .or_else(|| bibjson.link.iter().find_map(|link| clean(link.url.clone())));
     let url = landing_url.or_else(|| article_url.clone());
     let paper = Paper {
         id: article_url.or(url.clone()),
@@ -164,10 +162,7 @@ pub struct DoajClient {
 }
 
 impl DoajClient {
-    pub fn new(
-        base_url: impl Into<String>,
-        contact_email: &str,
-    ) -> Result<Self, AppError> {
+    pub fn new(base_url: impl Into<String>, contact_email: &str) -> Result<Self, AppError> {
         let http = reqwest::Client::builder()
             .timeout(DEFAULT_TIMEOUT)
             .user_agent(user_agent(contact_email))
@@ -176,7 +171,11 @@ impl DoajClient {
         Ok(Self {
             http,
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            rate_limiter: Arc::new(RateLimiter::new(DEFAULT_MIN_INTERVAL)),
+            rate_limiter: Arc::new(RateLimiter::for_source(
+                Source::Doaj,
+                limiter_config(Source::Doaj, LimiterRole::Primary, false, false, None),
+                false,
+            )),
             retry_delay: DEFAULT_RETRY_DELAY,
         })
     }
@@ -187,13 +186,17 @@ impl DoajClient {
     }
 
     pub fn with_min_interval(mut self, interval: Duration) -> Self {
-        self.rate_limiter = Arc::new(RateLimiter::new(interval));
+        self.rate_limiter = Arc::new(RateLimiter::for_source(
+            Source::Doaj,
+            crate::source_config::LimiterConfig::new(interval, 1, 1, None),
+            false,
+        ));
         self
     }
 
     pub async fn search(&self, query: &str, page_size: usize) -> Result<Vec<Paper>, AppError> {
         let mut url = reqwest::Url::parse(&format!(
-            "{}/api/search/articles/",
+            "{}/api/v4/search/articles/",
             self.base_url.trim_end_matches('/')
         ))
         .map_err(|err| AppError::Config(format!("DOAJ_BASE_URL tidak valid: {err}")))?;
@@ -204,13 +207,10 @@ impl DoajClient {
             segments.pop_if_empty().push(query);
         }
         url.query_pairs_mut()
-            .append_pair("pageSize", &page_size.to_string());
-        let response = send_with_retry(
-            &self.rate_limiter,
-            self.retry_delay,
-            "DOAJ",
-            || self.http.get(url.clone()),
-        )
+            .append_pair("pageSize", &page_size.min(DOAJ_PAGE_SIZE_MAX).to_string());
+        let response = send_with_retry(&self.rate_limiter, self.retry_delay, "DOAJ", || {
+            self.http.get(url.clone())
+        })
         .await?;
         let parsed = response
             .json::<SearchResponse>()
@@ -235,12 +235,9 @@ mod tests {
     async fn search_encodes_query_and_maps_bibjson() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/api/search/articles/kafein"))
+            .and(path("/api/v4/search/articles/kafein"))
             .and(query_param("pageSize", "10"))
-            .and(header(
-                "user-agent",
-                crate::source_http::USER_AGENT,
-            ))
+            .and(header("user-agent", crate::source_http::USER_AGENT))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "total": 2,
                 "results": [
@@ -285,12 +282,12 @@ mod tests {
         assert_eq!(first.pdf_url.as_deref(), Some("https://example.org/p.pdf"));
         assert_eq!(first.url.as_deref(), Some("https://example.org/landing"));
         assert_eq!(first.source, Source::Doaj);
-        assert_eq!(
-            first.id.as_deref(),
-            Some("https://doaj.org/article/abc123")
-        );
+        assert_eq!(first.id.as_deref(), Some("https://doaj.org/article/abc123"));
         let second = &papers[1];
         assert_eq!(second.year, Some(2023));
-        assert_eq!(second.url.as_deref(), Some("https://doaj.org/article/def456"));
+        assert_eq!(
+            second.url.as_deref(),
+            Some("https://doaj.org/article/def456")
+        );
     }
 }

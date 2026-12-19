@@ -2,26 +2,30 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::Mutex;
+
 use crate::errors::AppError;
 use crate::models::{Paper, Source};
 use crate::papers::normalize_doi;
+use crate::source_config::{ARXIV_MAX_RESULTS_PER_QUERY, LimiterRole, limiter_config};
 use crate::source_http::{
     DEFAULT_RETRY_DELAY, DEFAULT_TIMEOUT, RateLimiter, send_with_retry, user_agent,
 };
 use crate::xml::{self, XmlNode};
 
-const DEFAULT_MIN_INTERVAL: Duration = Duration::from_secs(3);
+const ARXIV_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn clean(text: String) -> Option<String> {
     let trimmed = text.trim().to_string();
-    if trimmed.is_empty() { None } else { Some(trimmed) }
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
 }
 
 fn normalize_entry(entry: &XmlNode) -> Paper {
-    let id = entry
-        .child("id")
-        .map(XmlNode::text_content)
-        .and_then(clean);
+    let id = entry.child("id").map(XmlNode::text_content).and_then(clean);
     let title = entry
         .child("title")
         .map(XmlNode::text_content)
@@ -42,9 +46,7 @@ fn normalize_entry(entry: &XmlNode) -> Paper {
         .child("published")
         .map(XmlNode::text_content)
         .unwrap_or_default();
-    let year = published
-        .get(..4)
-        .and_then(|part| part.parse::<i32>().ok());
+    let year = published.get(..4).and_then(|part| part.parse::<i32>().ok());
     let doi = entry
         .child("doi")
         .map(XmlNode::text_content)
@@ -113,13 +115,11 @@ pub struct ArxivClient {
     base_url: String,
     rate_limiter: Arc<RateLimiter>,
     retry_delay: Duration,
+    cache: Arc<Mutex<std::collections::HashMap<String, (tokio::time::Instant, Vec<Paper>)>>>,
 }
 
 impl ArxivClient {
-    pub fn new(
-        base_url: impl Into<String>,
-        contact_email: &str,
-    ) -> Result<Self, AppError> {
+    pub fn new(base_url: impl Into<String>, contact_email: &str) -> Result<Self, AppError> {
         let http = reqwest::Client::builder()
             .timeout(DEFAULT_TIMEOUT)
             .user_agent(user_agent(contact_email))
@@ -128,8 +128,13 @@ impl ArxivClient {
         Ok(Self {
             http,
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            rate_limiter: Arc::new(RateLimiter::sequential(DEFAULT_MIN_INTERVAL)),
+            rate_limiter: Arc::new(RateLimiter::for_source(
+                Source::Arxiv,
+                limiter_config(Source::Arxiv, LimiterRole::Primary, false, false, None),
+                false,
+            )),
             retry_delay: DEFAULT_RETRY_DELAY,
+            cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
         })
     }
 
@@ -139,30 +144,52 @@ impl ArxivClient {
     }
 
     pub fn with_min_interval(mut self, interval: Duration) -> Self {
-        self.rate_limiter = Arc::new(RateLimiter::sequential(interval));
+        self.rate_limiter = Arc::new(RateLimiter::for_source(
+            Source::Arxiv,
+            crate::source_config::LimiterConfig::new(interval, 1, 1, None),
+            false,
+        ));
         self
     }
 
     pub async fn search(&self, query: &str, max_results: usize) -> Result<Vec<Paper>, AppError> {
+        crate::source_log::push_notice(
+            Source::Arxiv,
+            crate::source_error::ErrorKind::Info,
+            "info",
+            "Mengambil data dari arXiv dengan jeda 3 detik per request sesuai aturan mereka.",
+        );
+        let cache_key = format!("{}|{}", query, max_results);
+        {
+            let mut cache = self.cache.lock().await;
+            cache.retain(|_, (at, _)| at.elapsed() < ARXIV_CACHE_TTL);
+            if let Some((_, papers)) = cache.get(&cache_key) {
+                return Ok(papers.clone());
+            }
+        }
+        let wanted = max_results.min(ARXIV_MAX_RESULTS_PER_QUERY);
+        let page_size = wanted.min(crate::source_config::ARXIV_MAX_PAGE_SIZE);
         let url = format!("{}/api/query", self.base_url);
         let params = [
             ("search_query", format!("all:{query}")),
             ("start", "0".to_string()),
-            ("max_results", max_results.to_string()),
+            ("max_results", page_size.to_string()),
             ("sortBy", "relevance".to_string()),
         ];
-        let response = send_with_retry(
-            &self.rate_limiter,
-            self.retry_delay,
-            "arXiv",
-            || self.http.get(&url).query(&params),
-        )
+        let response = send_with_retry(&self.rate_limiter, self.retry_delay, "arXiv", || {
+            self.http.get(&url).query(&params)
+        })
         .await?;
         let body = response
             .text()
             .await
             .map_err(|err| AppError::InvalidResponse(format!("arXiv XML: {err}")))?;
-        parse_feed(&body)
+        let papers = parse_feed(&body)?;
+        self.cache
+            .lock()
+            .await
+            .insert(cache_key, (tokio::time::Instant::now(), papers.clone()));
+        Ok(papers)
     }
 }
 
@@ -201,8 +228,14 @@ mod tests {
         assert_eq!(papers.len(), 2);
         let first = &papers[0];
         assert_eq!(first.title, "Kafein dan memori kerja");
-        assert_eq!(first.abstract_text.as_deref(), Some("Abstrak arXiv pertama."));
-        assert_eq!(first.authors, vec!["Ana Rahma".to_string(), "Budi Santoso".to_string()]);
+        assert_eq!(
+            first.abstract_text.as_deref(),
+            Some("Abstrak arXiv pertama.")
+        );
+        assert_eq!(
+            first.authors,
+            vec!["Ana Rahma".to_string(), "Budi Santoso".to_string()]
+        );
         assert_eq!(first.year, Some(2024));
         assert_eq!(first.doi.as_deref(), Some("10.1234/abc"));
         assert_eq!(first.journal.as_deref(), Some("Journal of Tests"));
@@ -229,10 +262,7 @@ mod tests {
             .and(query_param("start", "0"))
             .and(query_param("max_results", "10"))
             .and(query_param("sortBy", "relevance"))
-            .and(header(
-                "user-agent",
-                crate::source_http::USER_AGENT,
-            ))
+            .and(header("user-agent", crate::source_http::USER_AGENT))
             .respond_with(ResponseTemplate::new(200).set_body_string(FEED))
             .mount(&server)
             .await;

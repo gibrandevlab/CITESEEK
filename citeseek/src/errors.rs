@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
+use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde_json::json;
 
 #[derive(Debug, thiserror::Error)]
@@ -27,6 +27,9 @@ pub enum AppError {
     External(String),
     #[error("respons layanan eksternal tidak valid: {0}")]
     InvalidResponse(String),
+    /// Structured failure from one metadata source (kind, HTTP status, ...).
+    #[error("{0}")]
+    Source(Box<crate::source_error::SourceError>),
 }
 
 impl IntoResponse for AppError {
@@ -36,10 +39,10 @@ impl IntoResponse for AppError {
             AppError::Database(_)
             | AppError::Migration(_)
             | AppError::Io(_)
-            | AppError::Json(_) => {
-                StatusCode::INTERNAL_SERVER_ERROR
+            | AppError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            AppError::External(_) | AppError::InvalidResponse(_) | AppError::Source(_) => {
+                StatusCode::BAD_GATEWAY
             }
-            AppError::External(_) | AppError::InvalidResponse(_) => StatusCode::BAD_GATEWAY,
             AppError::NotFound(_) => StatusCode::NOT_FOUND,
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
         };

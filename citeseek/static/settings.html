@@ -684,6 +684,65 @@ dialog.modal::backdrop {
       <!-- Daftar Provider & Keys -->
       <div id="providers" class="providers-stack"></div>
     </section>
+
+    <!-- Grup Sumber Data & Log -->
+    <section class="section-block" aria-label="Sumber Data">
+      <div class="section-header"><h2>SUMBER DATA &amp; LOG</h2></div>
+      <div class="group-card">
+        <div class="group-row" style="display:block;">
+          <div class="row-title">API key &amp; email (opsional)</div>
+          <div class="row-desc">Semua kosong pun aplikasi tetap berjalan dengan batas publik. Key dan email disimpan hanya di perangkat ini (folder data lokal), tidak pernah dikirim ke server CiteSeek. Buat key gratis OpenAlex di openalex.org.</div>
+        </div>
+        <div class="group-row" style="display:grid; gap:10px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));">
+          <label class="field-label">
+            <span>OpenAlex API key (opsional)</span>
+            <input id="source-openalex-key" type="password" autocomplete="off" placeholder="key gratis dari openalex.org">
+          </label>
+          <label class="field-label">
+            <span>Semantic Scholar API key (opsional)</span>
+            <input id="source-s2-key" type="password" autocomplete="off" placeholder="x-api-key">
+          </label>
+          <label class="field-label">
+            <span>NCBI API key (opsional)</span>
+            <input id="source-ncbi-key" type="password" autocomplete="off" placeholder="untuk PubMed">
+          </label>
+          <label class="field-label">
+            <span>Email kontak (opsional)</span>
+            <input id="source-email" type="email" autocomplete="off" placeholder="dipakai Crossref mailto &amp; NCBI">
+          </label>
+          <label class="field-label">
+            <span>Jeda manual Semantic Scholar (ms)</span>
+            <input id="source-s2-interval" type="number" min="100" max="1000" placeholder="default 1000">
+          </label>
+        </div>
+        <div class="group-row" style="display:flex; flex-wrap:wrap; gap:12px 18px;">
+          <label><input type="checkbox" id="source-enabled-openalex"> OpenAlex</label>
+          <label><input type="checkbox" id="source-enabled-crossref"> Crossref</label>
+          <label><input type="checkbox" id="source-enabled-semantic_scholar"> Semantic Scholar</label>
+          <label><input type="checkbox" id="source-enabled-arxiv"> arXiv</label>
+          <label><input type="checkbox" id="source-enabled-pubmed"> PubMed</label>
+          <label><input type="checkbox" id="source-enabled-europe_pmc"> Europe PMC</label>
+          <label><input type="checkbox" id="source-enabled-doaj"> DOAJ</label>
+          <label><input type="checkbox" id="source-verbose"> Log verbose (DEBUG/INFO)</label>
+        </div>
+        <div class="group-row" style="flex-wrap:wrap; gap:8px;">
+          <button type="button" id="save-source-settings" class="btn-primary">Simpan Pengaturan Sumber</button>
+          <button type="button" class="btn-secondary" data-test-source="openalex">Tes koneksi OpenAlex</button>
+          <button type="button" class="btn-secondary" data-test-source="crossref">Tes koneksi Crossref</button>
+          <button type="button" class="btn-secondary" data-test-source="semantic_scholar">Tes koneksi Semantic Scholar</button>
+          <button type="button" class="btn-secondary" data-test-source="arxiv">Tes koneksi arXiv</button>
+          <button type="button" class="btn-secondary" data-test-source="pubmed">Tes koneksi PubMed</button>
+          <button type="button" class="btn-secondary" data-test-source="europe_pmc">Tes koneksi Europe PMC</button>
+          <button type="button" class="btn-secondary" data-test-source="doaj">Tes koneksi DOAJ</button>
+        </div>
+        <div class="group-row" style="flex-wrap:wrap; gap:8px;">
+          <button type="button" id="copy-source-logs" class="btn-secondary">Salin log (sudah diredaksi)</button>
+          <button type="button" id="export-source-logs" class="btn-secondary">Ekspor log ke file</button>
+        </div>
+        <p id="source-settings-status" class="muted" role="status" style="width:100%;"></p>
+        <p id="source-test-results" class="muted" role="status" style="width:100%; white-space:pre-line;"></p>
+      </div>
+    </section>
   </main>
 
   <!-- Modal Tambah / Edit Koneksi -->
@@ -1677,6 +1736,107 @@ dialog.modal::backdrop {
       }
     });
 
+    // ---- Pengaturan sumber metadata & log ----
+    const sourceField = (id) => document.getElementById(id);
+    const sourceSourceSlugs = ["openalex", "crossref", "semantic_scholar", "arxiv", "pubmed", "europe_pmc", "doaj"];
+    const sourceStatusEl = document.getElementById("source-settings-status");
+    const sourceTestEl = document.getElementById("source-test-results");
+
+    function fillSourceSettings(data) {
+      sourceField("source-openalex-key").value = data.openalex_api_key || "";
+      sourceField("source-s2-key").value = data.semantic_scholar_api_key || "";
+      sourceField("source-ncbi-key").value = data.ncbi_api_key || "";
+      sourceField("source-email").value = data.contact_email || "";
+      sourceField("source-s2-interval").value =
+        data.semantic_scholar_interval_ms === null || data.semantic_scholar_interval_ms === undefined
+          ? ""
+          : String(data.semantic_scholar_interval_ms);
+      sourceField("source-verbose").checked = Boolean(data.verbose);
+      for (const slug of sourceSourceSlugs) {
+        const input = sourceField("source-enabled-" + slug);
+        if (input) input.checked = data[slug + "_enabled"] !== false;
+      }
+    }
+
+    async function loadSourceSettings() {
+      try {
+        const data = await request("/api/source-settings");
+        fillSourceSettings(data);
+      } catch (err) {
+        sourceStatusEl.textContent = err.message;
+      }
+    }
+
+    document.getElementById("save-source-settings").addEventListener("click", async () => {
+      sourceStatusEl.textContent = "";
+      const intervalRaw = sourceField("source-s2-interval").value.trim();
+      const payload = {
+        openalex_api_key: sourceField("source-openalex-key").value.trim(),
+        semantic_scholar_api_key: sourceField("source-s2-key").value.trim(),
+        ncbi_api_key: sourceField("source-ncbi-key").value.trim(),
+        contact_email: sourceField("source-email").value.trim(),
+        semantic_scholar_interval_ms: intervalRaw === "" ? null : Number(intervalRaw),
+        verbose: sourceField("source-verbose").checked
+      };
+      for (const slug of sourceSourceSlugs) {
+        const input = sourceField("source-enabled-" + slug);
+        payload[slug + "_enabled"] = input ? input.checked : true;
+      }
+      try {
+        const data = await request("/api/source-settings", {
+          method: "PUT",
+          body: JSON.stringify(payload)
+        });
+        fillSourceSettings(data);
+        sourceStatusEl.textContent = "Pengaturan sumber tersimpan.";
+      } catch (err) {
+        sourceStatusEl.textContent = err.message;
+      }
+    });
+
+    document.querySelectorAll("[data-test-source]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        const slug = button.dataset.testSource;
+        const original = button.textContent;
+        button.disabled = true;
+        button.textContent = "Menguji...";
+        try {
+          const data = await request("/api/source-settings/test/" + encodeURIComponent(slug), {
+            method: "POST",
+            body: "{}"
+          });
+          const line = (data.ok ? "OK" : "GAGAL") + " — " + data.label + ": " + data.message +
+            (data.detail ? " (" + data.detail + ")" : "");
+          sourceTestEl.textContent = line;
+        } catch (err) {
+          sourceTestEl.textContent = "GAGAL — " + err.message;
+        } finally {
+          button.disabled = false;
+          button.textContent = original;
+        }
+      });
+    });
+
+    document.getElementById("copy-source-logs").addEventListener("click", async () => {
+      try {
+        const response = await fetch("/api/source-logs");
+        const text = await response.text();
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          sourceStatusEl.textContent = "Log sudah disalin (tanpa API key/email).";
+        } else {
+          sourceStatusEl.textContent = text || "Log masih kosong.";
+        }
+      } catch (err) {
+        sourceStatusEl.textContent = err.message;
+      }
+    });
+
+    document.getElementById("export-source-logs").addEventListener("click", () => {
+      window.location.href = "/api/source-logs";
+    });
+
+    loadSourceSettings();
     loadRole(activeRole).catch(err => { errorEl.textContent = err.message; });
   </script>
 </body>
