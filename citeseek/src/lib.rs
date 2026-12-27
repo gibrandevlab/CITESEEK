@@ -188,8 +188,8 @@ async fn settings_page() -> Html<&'static str> {
 
 async fn logo() -> impl axum::response::IntoResponse {
     (
-        [(axum::http::header::CONTENT_TYPE, "image/png")],
-        include_bytes!("../static/assets/logo.png").as_slice(),
+        [(axum::http::header::CONTENT_TYPE, "image/webp")],
+        include_bytes!("../static/assets/logo.webp").as_slice(),
     )
 }
 
