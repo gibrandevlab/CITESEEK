@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::sessions::{self, SessionDetail, SessionSummary};
+use crate::store;
 
 use super::{CapContext, CapError, Capability};
 
@@ -86,6 +87,17 @@ impl Capability for SessionsGet {
         let session = sessions::get_session(ctx.db(), &input.id)
             .await?
             .ok_or_else(|| CapError::not_found(format!("sesi {} tidak ditemukan", input.id)))?;
+        // Backfill legacy search snapshots: results were only stored inside
+        // the session JSON, so citation export could not find them in `papers`.
+        if session.kind == "search"
+            && let Some(results) = &session.results
+            && let Ok(snapshot) = serde_json::from_value::<sessions::SearchSnapshot>(results.clone())
+        {
+            let papers: Vec<_> = snapshot.results.into_iter().map(|item| item.paper).collect();
+            if let Err(err) = store::upsert_papers(ctx.db(), &papers).await {
+                tracing::warn!(session_id = input.id, error = %err, "gagal menyimpan ulang paper dari snapshot sesi");
+            }
+        }
         Ok(SessionOutput { session })
     }
 }

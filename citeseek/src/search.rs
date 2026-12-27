@@ -840,6 +840,17 @@ async fn run_search_inner(
     warnings.extend(rank_warnings);
     ranked.truncate(MAX_RANKED_PAPERS);
 
+    // Search results are rendered from memory/session snapshots, but citation
+    // export resolves a paper by id from SQLite. Persist every ranked result so
+    // ids with arbitrary characters (e.g. DOI/URL/OAI identifiers containing
+    // "/") are resolvable after the search finishes.
+    if let Err(err) = store::upsert_papers(&state.db, &ranked).await {
+        tracing::warn!(error = %err, "gagal menyimpan paper hasil pencarian ke database lokal");
+        warnings.push(format!(
+            "hasil pencarian gagal disimpan ke database lokal ({err}); ekspor sitasi memerlukan pencarian ulang"
+        ));
+    }
+
     Ok(SearchResponse {
         question,
         answer: String::new(),

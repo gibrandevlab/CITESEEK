@@ -291,6 +291,36 @@ pub async fn get_session(
     }
 }
 
+/// Find a paper inside persisted search snapshots. Older sessions (created
+/// before search results were written to `papers`) still carry full metadata
+/// in `results_json`, so citation export can fall back to that snapshot
+/// instead of reporting the paper as missing.
+pub async fn find_paper_in_snapshots(
+    pool: &SqlitePool,
+    paper_id: &str,
+) -> Result<Option<Paper>, AppError> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT results_json FROM history \
+         WHERE kind = 'search' AND results_json IS NOT NULL \
+         ORDER BY created_at DESC, id DESC LIMIT 500",
+    )
+    .fetch_all(pool)
+    .await?;
+    for raw in rows {
+        let Ok(snapshot) = serde_json::from_str::<SearchSnapshot>(&raw) else {
+            continue;
+        };
+        if let Some(item) = snapshot
+            .results
+            .into_iter()
+            .find(|item| item.paper.id.as_deref() == Some(paper_id))
+        {
+            return Ok(Some(item.paper));
+        }
+    }
+    Ok(None)
+}
+
 pub async fn delete_session(pool: &SqlitePool, id: &str) -> Result<bool, AppError> {
     let result = sqlx::query("DELETE FROM history WHERE id = ?")
         .bind(id)

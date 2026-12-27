@@ -159,6 +159,10 @@ async fn mocked_end_to_end_search_save_upload_chat_and_quote() {
     assert_eq!(search_result.papers.len(), 1);
     let searched_paper = search_result.papers[0].clone();
     assert_eq!(searched_paper.id.as_deref(), Some(search_paper_id.as_str()));
+    assert!(
+        store::get_paper(&pool, &search_paper_id).await.unwrap().is_some(),
+        "search results must be persisted so citation export can resolve their ids"
+    );
 
     let collection_a = collections::create_collection(&pool, &format!("Topik {suffix}"))
         .await

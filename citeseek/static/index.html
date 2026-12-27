@@ -374,6 +374,7 @@ body.has-results .prompt-chips { display: none; }
   box-shadow: var(--shadow); color: var(--text); font-size: 0.85rem; line-height: 1.45;
 }
 .toast[data-severity="error"] { border-left-color: var(--danger, #d64545); }
+.toast[data-severity="success"] { border-left-color: #2e9f63; }
 .toast[data-severity="info"] { border-left-color: var(--accent, #4f7cff); }
 .toast-close {
   margin-left: auto; padding: 0 4px !important; border: 0 !important;
@@ -616,6 +617,7 @@ section { margin-top: 1.25rem; }
     </div>
   </div>
   <script src="/static/assets/citeseek-shell.js"></script>
+  <script src="/static/assets/citeseek-export.js"></script>
   <script>
     /* Theme manager */
     (() => {
@@ -685,6 +687,9 @@ section { margin-top: 1.25rem; }
         questionEl.value = chip.textContent;
         questionEl.focus();
       });
+    });
+    questionEl.addEventListener("input", () => {
+      if (errorEl.textContent) errorEl.textContent = "";
     });
 
     function clear(node) {
@@ -758,8 +763,10 @@ section { margin-top: 1.25rem; }
       try {
         await loadCollections();
       } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
         modalStatus.className = "error";
-        modalStatus.textContent = err instanceof Error ? err.message : String(err);
+        modalStatus.textContent = message;
+        showToast(message, "error");
       }
       fillModalSelect();
       collectionModal.hidden = false;
@@ -834,6 +841,10 @@ section { margin-top: 1.25rem; }
     let noticeTimer = null;
 
     function showToast(message, severity) {
+      if (window.CiteSeekExport && typeof window.CiteSeekExport.notify === "function") {
+        window.CiteSeekExport.notify(message, severity || "warning");
+        return;
+      }
       if (!toastStack || !message) return;
       const toast = el("div", null, "toast");
       toast.dataset.severity = severity || "warning";
@@ -902,11 +913,14 @@ section { margin-top: 1.25rem; }
           if (!response.ok) throw new Error(data.error || "Gagal mengunggah PDF.");
           statusEl.className = "muted";
           statusEl.textContent = "PDF lokal tersimpan dan diindeks di koleksi.";
+          showToast("PDF lokal tersimpan dan diindeks di koleksi.", "success");
           upload.remove();
           if (saveButton) saveButton.disabled = true;
         } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
           statusEl.className = "error";
-          statusEl.textContent = error instanceof Error ? error.message : String(error);
+          statusEl.textContent = message;
+          showToast(message, "error");
         } finally {
           input.value = "";
         }
@@ -975,10 +989,12 @@ section { margin-top: 1.25rem; }
       }
       const sourceLabels = {
         openalex: "OpenAlex",
+        open_alex: "OpenAlex",
         crossref: "Crossref",
         semantic_scholar: "Semantic Scholar",
         arxiv: "arXiv",
         pubmed: "PubMed",
+        pub_med: "PubMed",
         europe_pmc: "Europe PMC",
         doaj: "DOAJ",
         jurnal_bsi: "UBSI e-Journal",
@@ -1000,17 +1016,27 @@ section { margin-top: 1.25rem; }
         links.appendChild(originLink);
       }
       card.appendChild(links);
-      if (paper.id) {
-        const exportRow = el("div", null, "row");
+      if (paper.id || paper.title || paper.doi) {
+        const exportRow = el("div", null, "row card-export");
         exportRow.appendChild(el("span", "Ekspor sitasi:", "muted"));
         for (const [format, label] of [["apa", "APA"], ["ieee", "IEEE"], ["bibtex", "BibTeX"]]) {
-          const link = el("a", label);
-          link.href =
-            "/api/export/citations?paper_id=" +
-            encodeURIComponent(paper.id) +
-            "&format=" +
-            format;
-          exportRow.appendChild(link);
+          const button = el("button", label, "cs-export-btn cs-export-trigger");
+          button.type = "button";
+          button.dataset.exportFormat = format;
+          button.setAttribute("aria-label", "Ekspor sitasi " + label + " untuk artikel ini");
+          button.addEventListener("click", () => {
+            if (!window.CiteSeekExport) {
+              showToast("Fitur ekspor sitasi gagal dimuat. Muat ulang halaman lalu coba lagi.", "error");
+              return;
+            }
+            window.CiteSeekExport.open({
+              format: format,
+              paper: card._csPaper || paper,
+              paperId: paper.id || null,
+              title: paper.title || "(tanpa judul)",
+            });
+          });
+          exportRow.appendChild(button);
         }
         card.appendChild(exportRow);
       }
@@ -1252,6 +1278,11 @@ section { margin-top: 1.25rem; }
           }
           progressEl.textContent = "";
           shell.sessions.refresh();
+          if (papers.length > 0) {
+            showToast("Pencarian selesai: " + papers.length + " artikel ditemukan.", "success");
+          } else {
+            showToast("Pencarian selesai, tetapi tidak ada artikel yang cocok.", "warning");
+          }
           return;
         }
         if (eventName === "error") {
@@ -1273,7 +1304,9 @@ section { margin-top: 1.25rem; }
           } catch (err) {
             data = {};
           }
-          throw new Error(data.error || "Permintaan gagal.");
+          throw new Error(
+            data.error || "Permintaan pencarian gagal (HTTP " + response.status + ")."
+          );
         }
         if (!response.body) throw new Error("Browser tidak mendukung respons streaming.");
         const reader = response.body.getReader();
@@ -1302,7 +1335,9 @@ section { margin-top: 1.25rem; }
         if (err && err.name === "AbortError") {
           progressEl.textContent = "Pencarian dibatalkan.";
         } else {
-          errorEl.textContent = err instanceof Error ? err.message : String(err);
+          const message = err instanceof Error ? err.message : String(err);
+          errorEl.textContent = message;
+          showToast(message, "error");
           progressEl.textContent = "";
         }
         shell.sources.stopLoading();
@@ -1385,7 +1420,9 @@ section { margin-top: 1.25rem; }
         setUrlSession(id);
         renderSearchSession(session);
       } catch (err) {
-        errorEl.textContent = err instanceof Error ? err.message : String(err);
+        const message = err instanceof Error ? err.message : String(err);
+        errorEl.textContent = message;
+        showToast(message, "error");
         progressEl.textContent = "";
       }
     }
@@ -1450,13 +1487,16 @@ section { margin-top: 1.25rem; }
         pendingSave.statusEl.textContent = saved.abstract_only
           ? "Tersimpan sebagai abstrak/metadata di koleksi."
           : "PDF tersimpan dan diindeks di koleksi.";
+        showToast("Paper berhasil disimpan ke koleksi.", "success");
         closeSaveModal();
         if (!hasPdf || saved.abstract_only) {
           addLocalUploadControl(collectionId, saved, savedStatusEl, savedButton);
         }
       } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
         modalStatus.className = "error";
-        modalStatus.textContent = err instanceof Error ? err.message : String(err);
+        modalStatus.textContent = message;
+        showToast(message, "error");
         modalConfirm.disabled = false;
       }
     });
@@ -1485,6 +1525,9 @@ section { margin-top: 1.25rem; }
       const question = questionEl.value.trim();
       if (!question) {
         questionEl.focus();
+        const message = "Tulis pertanyaan atau topik penelitian terlebih dahulu sebelum mencari.";
+        errorEl.textContent = message;
+        showToast(message, "warning");
         return;
       }
       await runSearch({

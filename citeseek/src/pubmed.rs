@@ -36,7 +36,9 @@ fn author_name(author: &XmlNode) -> Option<String> {
         .map(XmlNode::text_content)
         .unwrap_or_default();
     let given = author
-        .child("Forename")
+        .child("ForeName")
+        .or_else(|| author.child("Forename"))
+        .or_else(|| author.child("Initials"))
         .map(XmlNode::text_content)
         .unwrap_or_default();
     let combined = format!("{} {}", given.trim(), family.trim())
@@ -376,7 +378,7 @@ mod tests {
           <AbstractText>Hasil utama.</AbstractText>
         </Abstract>
         <AuthorList>
-          <Author><LastName>Rahma</LastName><Forename>Ana</Forename></Author>
+          <Author><LastName>Rahma</LastName><ForeName>Ana</ForeName></Author>
           <Author><CollectiveName>Konsorsium Uji</CollectiveName></Author>
         </AuthorList>
         <ELocationID EIdType="doi">10.1234/ABC</ELocationID>

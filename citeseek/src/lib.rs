@@ -257,7 +257,10 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(api::delete_session)
                 .patch(api::rename_session),
         )
-        .route("/api/export/citations", get(api::export_citations))
+        .route(
+            "/api/export/citations",
+            get(api::export_citations).post(api::export_citations_json),
+        )
         .route("/api/papers/{id}/pdf", get(api::get_paper_pdf))
         .route(
             "/api/collections/{collection_id}/documents/{doc_id}/pdf",

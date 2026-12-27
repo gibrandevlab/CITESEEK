@@ -208,7 +208,10 @@
 
   watch("#papers", (card) => {
     card.querySelectorAll(":scope > div.row").forEach((row) => {
-      if (row.querySelector('a[href*="format="]') && !row.querySelector('a[href*="doi.org"]')) row.classList.add("card-export");
+      if (
+        (row.querySelector('a[href*="format="]') || row.querySelector("[data-export-format]")) &&
+        !row.querySelector('a[href*="doi.org"]')
+      ) row.classList.add("card-export");
       else if (row.querySelector("a")) row.classList.add("card-links");
       else row.classList.add("card-actions");
     });

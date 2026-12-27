@@ -88,6 +88,26 @@ fn looks_like_pdf(url: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".pdf")
 }
 
+/// DOAJ metadata occasionally packs several authors into one `name` field,
+/// e.g. "XU Aojie, WU Wenbo, WANG Ting". Split that into separate authors while
+/// leaving a single "Family, Given" value untouched.
+fn split_author_names(raw: &str) -> Vec<String> {
+    let parts: Vec<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let looks_like_multiple_authors = parts.len() > 1
+        && parts
+            .iter()
+            .all(|part| part.split_whitespace().count() >= 2);
+    if looks_like_multiple_authors {
+        parts.into_iter().map(str::to_string).collect()
+    } else {
+        vec![raw.trim().to_string()]
+    }
+}
+
 fn normalize_result(result: DoajResult) -> Option<Paper> {
     let article_url = clean(result.id).map(|id| format!("https://doaj.org/article/{id}"));
     let bibjson = result.bibjson?;
@@ -96,6 +116,7 @@ fn normalize_result(result: DoajResult) -> Option<Paper> {
         .author
         .into_iter()
         .filter_map(|author| clean(author.name))
+        .flat_map(|name| split_author_names(&name))
         .collect::<Vec<_>>();
     let journal = bibjson.journal.and_then(|journal| clean(journal.title));
     let doi = bibjson
@@ -230,6 +251,24 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn splits_combined_doaj_author_names() {
+        assert_eq!(
+            split_author_names("XU Aojie, WU Wenbo, WANG Ting, FANG Yuan"),
+            vec![
+                "XU Aojie".to_string(),
+                "WU Wenbo".to_string(),
+                "WANG Ting".to_string(),
+                "FANG Yuan".to_string()
+            ]
+        );
+        // A single "Family, Given" value must not be split.
+        assert_eq!(
+            split_author_names("Rahma, A"),
+            vec!["Rahma, A".to_string()]
+        );
+    }
 
     #[tokio::test]
     async fn search_encodes_query_and_maps_bibjson() {

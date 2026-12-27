@@ -79,11 +79,42 @@ fn clean(value: Option<String>) -> Option<String> {
 fn parse_authors(raw: Option<String>) -> Vec<String> {
     raw.map(|text| {
         text.split(',')
-            .map(|name| name.trim().trim_end_matches('.').trim().to_string())
-            .filter(|name| !name.is_empty())
+            .filter_map(normalize_europepmc_author)
             .collect()
     })
     .unwrap_or_default()
+}
+
+/// Europe PMC's `authorString` lists authors as "Family Initials" (e.g.
+/// "Rahma A, Santoso B."). Store them as "Family, Initials" so citation
+/// formatters and BibTeX can tell family from given names unambiguously.
+fn normalize_europepmc_author(name: &str) -> Option<String> {
+    let trimmed = name.trim().trim_end_matches('.').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parts = trimmed.rsplitn(2, char::is_whitespace);
+    let initials = parts.next().unwrap_or("").trim();
+    let family = parts.next().unwrap_or("").trim();
+    if !family.is_empty() && !initials.is_empty() && is_initials_token(initials) {
+        Some(format!("{family}, {initials}"))
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn is_initials_token(token: &str) -> bool {
+    let mut letters = 0usize;
+    for ch in token.chars() {
+        if ch == '.' {
+            continue;
+        }
+        if !ch.is_alphabetic() || !ch.is_uppercase() {
+            return false;
+        }
+        letters += 1;
+    }
+    (1..=4).contains(&letters)
 }
 
 fn normalize_item(item: EuropePmcItem) -> Paper {
@@ -354,7 +385,7 @@ mod tests {
         assert_eq!(first.title, "Kafein dan memori");
         assert_eq!(
             first.authors,
-            vec!["Rahma A".to_string(), "Santoso B".to_string()]
+            vec!["Rahma, A".to_string(), "Santoso, B".to_string()]
         );
         assert_eq!(first.journal.as_deref(), Some("Journal of Tests"));
         assert_eq!(first.year, Some(2024));

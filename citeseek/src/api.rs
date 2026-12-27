@@ -17,7 +17,9 @@ use crate::capabilities::collections::{
     CollectionsRename, CollectionsRenameInput, DeletedOutput, JobIdOutput, PaperOutput,
     PapersOutput, RemovedOutput, UploadOutput,
 };
-use crate::capabilities::export::{ExportCitations, ExportCitationsInput};
+use crate::capabilities::export::{
+    ExportCitations, ExportCitationsInput, ExportCitationsOutput,
+};
 use crate::capabilities::history::{HistoryList, HistoryListInput, HistoryListOutput};
 use crate::capabilities::jobs::{JobsGet, JobsGetInput, JobsGetOutput};
 use crate::capabilities::papers::{
@@ -575,4 +577,15 @@ pub async fn export_citations(
     );
     headers.insert(header::CONTENT_DISPOSITION, disposition);
     Ok((StatusCode::OK, headers, output.content).into_response())
+}
+
+/// JSON variant used by the UI export dialog. Unlike the GET endpoint this
+/// accepts the full paper metadata in the request body, so exporting a fresh
+/// search result does not depend on the paper already existing in SQLite.
+pub async fn export_citations_json(
+    State(state): State<AppState>,
+    Json(input): Json<ExportCitationsInput>,
+) -> Result<Json<ExportCitationsOutput>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(ExportCitations::run(&ctx, input).await?))
 }

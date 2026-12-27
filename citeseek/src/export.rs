@@ -40,16 +40,68 @@ fn clean_option(value: &Option<String>) -> Option<String> {
 
 fn split_author(name: &str) -> (String, String) {
     let trimmed = name.trim();
-    let mut parts = trimmed.rsplitn(2, char::is_whitespace);
-    let last = parts.next().unwrap_or("").trim();
-    let first = parts.next().unwrap_or("").trim();
-    (last.to_string(), first.to_string())
+    // Sources use two main shapes:
+    //  - "Given Family" (OpenAlex, Crossref, Semantic Scholar, arXiv, PubMed)
+    //  - "Family, Given" (OJS/UBSI OAI, normalized Europe PMC authors)
+    // plus the Europe PMC legacy shape "Family Initials". Handle them all so
+    // APA/IEEE do not swap family and given names.
+    if let Some((family, given)) = trimmed.split_once(',') {
+        let family = family.trim();
+        let given = given.trim();
+        if !family.is_empty() {
+            return (family.to_string(), given.to_string());
+        }
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if let Some((last, rest)) = tokens.split_last() {
+        if !rest.is_empty() && looks_like_initials(last) {
+            return (rest.join(" "), (*last).to_string());
+        }
+        return ((*last).to_string(), rest.join(" "));
+    }
+    (String::new(), String::new())
+}
+
+/// Compact uppercase initials such as "HR", "J.A.", or "J" — the shape used by
+/// Europe PMC's `authorString` ("Tizhoosh HR").
+fn looks_like_initials(token: &str) -> bool {
+    let mut letters = 0usize;
+    for ch in token.chars() {
+        if ch == '.' {
+            continue;
+        }
+        if !ch.is_alphabetic() || !ch.is_uppercase() {
+            return false;
+        }
+        letters += 1;
+    }
+    (1..=4).contains(&letters)
 }
 
 fn initials(given: &str) -> String {
-    given
-        .split_whitespace()
-        .filter_map(|part| part.chars().next())
+    let mut letters: Vec<char> = Vec::new();
+    for part in given.split_whitespace() {
+        let cleaned = part.trim_matches('.');
+        if cleaned.is_empty() {
+            continue;
+        }
+        if cleaned.contains('.') {
+            for segment in cleaned.split('.') {
+                if let Some(ch) = segment.chars().find(|ch| ch.is_alphabetic()) {
+                    letters.push(ch);
+                }
+            }
+        } else if (1..=4).contains(&cleaned.chars().count())
+            && cleaned.chars().all(|ch| ch.is_uppercase())
+        {
+            // Already compact initials ("HR") – expand to "H. R.".
+            letters.extend(cleaned.chars().filter(|ch| ch.is_alphabetic()));
+        } else if let Some(ch) = cleaned.chars().find(|ch| ch.is_alphabetic()) {
+            letters.push(ch);
+        }
+    }
+    letters
+        .into_iter()
         .map(|ch| format!("{}.", ch.to_uppercase()))
         .collect::<Vec<_>>()
         .join(" ")
@@ -400,5 +452,34 @@ mod tests {
         assert!(!text.contains("author"));
         assert!(!text.contains("year"));
         assert!(!text.contains("journal"));
+    }
+
+    #[test]
+    fn handles_family_comma_given_and_compact_initials() {
+        // OJS/UBSI OAI stores "Family, Given".
+        let p = Paper {
+            title: "Sistem Informasi".to_string(),
+            authors: vec!["Ningsih, Rahayu".to_string(), "Setiawan, Ilham".to_string()],
+            journal: Some("Reputasi".to_string()),
+            year: Some(2020),
+            doi: Some("10.31294/reputasi.v1i1.30".to_string()),
+            ..Paper::default()
+        };
+        let apa = export_citations(&[p.clone()], ExportFormat::Apa);
+        assert!(apa.contains("Ningsih, R., & Setiawan, I. (2020)."));
+        let ieee = export_citations(&[p], ExportFormat::Ieee);
+        assert!(ieee.contains("R. Ningsih, I. Setiawan"));
+
+        // Legacy Europe PMC shape: "Tizhoosh HR".
+        let p = Paper {
+            title: "Limitations of AI".to_string(),
+            authors: vec!["Tizhoosh HR".to_string()],
+            year: Some(2026),
+            ..Paper::default()
+        };
+        let apa = export_citations(&[p.clone()], ExportFormat::Apa);
+        assert!(apa.contains("Tizhoosh, H. R. (2026)."));
+        let ieee = export_citations(&[p], ExportFormat::Ieee);
+        assert!(ieee.contains("H. R. Tizhoosh"));
     }
 }

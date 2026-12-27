@@ -89,7 +89,10 @@ pub async fn find_paper_id_by_doi(
     Ok(id)
 }
 
-pub async fn upsert_paper(pool: &SqlitePool, paper: &Paper) -> Result<(), AppError> {
+async fn upsert_paper_conn(
+    conn: &mut sqlx::SqliteConnection,
+    paper: &Paper,
+) -> Result<(), AppError> {
     let id = paper
         .id
         .as_deref()
@@ -125,8 +128,29 @@ pub async fn upsert_paper(pool: &SqlitePool, paper: &Paper) -> Result<(), AppErr
     .bind(&paper.file_hash)
     .bind(&paper.pdf_rel_path)
     .bind(&paper.language)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
+    Ok(())
+}
+
+pub async fn upsert_paper(pool: &SqlitePool, paper: &Paper) -> Result<(), AppError> {
+    let mut conn = pool.acquire().await?;
+    upsert_paper_conn(&mut conn, paper).await
+}
+
+/// Store several papers atomically. Used after a search so every result shown
+/// to the user can later be exported by its opaque id (URLs, OAI identifiers,
+/// or local hashes), even though search results otherwise only exist in the
+/// response snapshot.
+pub async fn upsert_papers(pool: &SqlitePool, papers: &[Paper]) -> Result<(), AppError> {
+    if papers.is_empty() {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    for paper in papers {
+        upsert_paper_conn(&mut tx, paper).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 

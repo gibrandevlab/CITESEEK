@@ -580,6 +580,7 @@ th { color: var(--muted); font-weight: 600; }
       <div id="papers"></div>
     </section>
   </main>
+  <script src="/static/assets/citeseek-export.js"></script>
   <script>
     /* Theme manager */
     (() => {
@@ -662,6 +663,12 @@ th { color: var(--muted); font-weight: 600; }
       }
     }
 
+    function notify(message, severity) {
+      if (window.CiteSeekExport && typeof window.CiteSeekExport.notify === "function") {
+        window.CiteSeekExport.notify(message, severity || "info");
+      }
+    }
+
     function renderCollections() {
       clear(collectionsEl);
       filterWrap.hidden = collections.length < 3;
@@ -735,8 +742,10 @@ th { color: var(--muted); font-weight: 600; }
           });
           if (!response.ok) {
             errorEl.textContent = await readError(response, "Gagal mengubah nama koleksi.");
+            notify(errorEl.textContent, "error");
             return;
           }
+          notify("Nama koleksi berhasil diubah.", "success");
           await loadCollections();
         });
         actions.appendChild(rename);
@@ -752,8 +761,10 @@ th { color: var(--muted); font-weight: 600; }
           });
           if (!response.ok) {
             errorEl.textContent = await readError(response, "Gagal menghapus koleksi.");
+            notify(errorEl.textContent, "error");
             return;
           }
+          notify("Koleksi \"" + collection.name + "\" dihapus.", "success");
           if (selectedId === collection.id) showCollectionsList();
           await loadCollections();
         });
@@ -827,15 +838,25 @@ th { color: var(--muted); font-weight: 600; }
           pdf.rel = "noopener noreferrer";
           links.appendChild(pdf);
         }
-        if (paper.id) {
+        if (paper.id || paper.title || paper.doi) {
           for (const [format, label] of [["apa", "APA"], ["ieee", "IEEE"], ["bibtex", "BibTeX"]]) {
-            const link = el("a", label);
-            link.href =
-              "/api/export/citations?paper_id=" +
-              encodeURIComponent(paper.id) +
-              "&format=" +
-              format;
-            links.appendChild(link);
+            const button = el("button", label, "cs-export-btn cs-export-trigger");
+            button.type = "button";
+            button.dataset.exportFormat = format;
+            button.setAttribute("aria-label", "Ekspor sitasi " + label + " untuk artikel ini");
+            button.addEventListener("click", () => {
+              if (!window.CiteSeekExport) {
+                notify("Fitur ekspor sitasi gagal dimuat. Muat ulang halaman lalu coba lagi.", "error");
+                return;
+              }
+              window.CiteSeekExport.open({
+                format: format,
+                paper: paper,
+                paperId: paper.id || null,
+                title: paper.title || "(tanpa judul)",
+              });
+            });
+            links.appendChild(button);
           }
         }
         const remove = el("button", "Keluarkan");
@@ -849,8 +870,10 @@ th { color: var(--muted); font-weight: 600; }
           );
           if (!response.ok) {
             errorEl.textContent = await readError(response, "Gagal mengeluarkan paper.");
+            notify(errorEl.textContent, "error");
             return;
           }
+          notify("Artikel dikeluarkan dari koleksi.", "success");
           await selectCollection(selectedId);
         });
         links.appendChild(remove);
@@ -877,13 +900,22 @@ th { color: var(--muted); font-weight: 600; }
       chatLink.href = "/chat?collection=" + encodeURIComponent(id);
       detailExports.appendChild(chatLink);
       for (const [format, label] of [["apa", "APA"], ["ieee", "IEEE"], ["bibtex", "BibTeX"]]) {
-        const link = el("a", label, "btn-link");
-        link.href =
-          "/api/export/citations?collection_id=" +
-          encodeURIComponent(id) +
-          "&format=" +
-          format;
-        detailExports.appendChild(link);
+        const button = el("button", label, "cs-export-btn cs-export-trigger");
+        button.type = "button";
+        button.dataset.exportFormat = format;
+        button.setAttribute("aria-label", "Ekspor sitasi " + label + " untuk seluruh koleksi");
+        button.addEventListener("click", () => {
+          if (!window.CiteSeekExport) {
+            notify("Fitur ekspor sitasi gagal dimuat. Muat ulang halaman lalu coba lagi.", "error");
+            return;
+          }
+          window.CiteSeekExport.open({
+            format: format,
+            collectionId: id,
+            title: (collection ? collection.name : "Koleksi") + " (seluruh artikel)",
+          });
+        });
+        detailExports.appendChild(button);
       }
 
       const response = await fetch("/api/collections/" + encodeURIComponent(id) + "/papers");
@@ -977,10 +1009,12 @@ th { color: var(--muted); font-weight: 600; }
       });
       if (!response.ok) {
         errorEl.textContent = await readError(response, "Gagal membuat koleksi.");
+        notify(errorEl.textContent, "error");
         return;
       }
       const data = await response.json();
       input.value = "";
+      notify("Koleksi \"" + data.collection.name + "\" berhasil dibuat.", "success");
       await loadCollections();
       await selectCollection(data.collection.id);
     });
@@ -993,6 +1027,7 @@ th { color: var(--muted); font-weight: 600; }
       const file = fileInput.files && fileInput.files[0];
       if (!file) {
         errorEl.textContent = "Pilih file PDF terlebih dahulu.";
+        notify(errorEl.textContent, "warning");
         return;
       }
       uploadButton.disabled = true;
@@ -1018,18 +1053,22 @@ th { color: var(--muted); font-weight: 600; }
         if (!response.ok) {
           uploadStatus.className = "error";
           uploadStatus.textContent = await readError(response, "Gagal mengunggah PDF.");
+          notify(uploadStatus.textContent, "error");
           return;
         }
         const data = await response.json();
         uploadStatus.className = "muted";
         uploadStatus.textContent =
           "Berhasil diunggah." + ((data.warnings || []).length ? " " + data.warnings.join("; ") : "");
+        notify("PDF berhasil diunggah ke koleksi.", "success");
         uploadForm.reset();
         await loadCollections();
         await selectCollection(selectedId);
       } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
         uploadStatus.className = "error";
-        uploadStatus.textContent = err instanceof Error ? err.message : String(err);
+        uploadStatus.textContent = message;
+        notify(message, "error");
       } finally {
         uploadButton.disabled = false;
       }
@@ -1042,6 +1081,7 @@ th { color: var(--muted); font-weight: 600; }
       const paperIds = Array.from(selectedForCompare).filter(Boolean);
       if (paperIds.length < 2 || paperIds.length > 8) {
         errorEl.textContent = "Pilih 2 sampai 8 paper untuk dibandingkan.";
+        notify(errorEl.textContent, "warning");
         return;
       }
       compareButton.disabled = true;
@@ -1065,8 +1105,11 @@ th { color: var(--muted); font-weight: 600; }
         lastCompare = result;
         renderCompare(result);
         compareStatus.textContent = "Selesai.";
+        notify("Perbandingan selesai.", "success");
       } catch (err) {
-        errorEl.textContent = err instanceof Error ? err.message : String(err);
+        const message = err instanceof Error ? err.message : String(err);
+        errorEl.textContent = message;
+        notify(message, "error");
         compareStatus.textContent = "";
       } finally {
         compareButton.disabled = false;
@@ -1082,7 +1125,9 @@ th { color: var(--muted); font-weight: 600; }
     });
 
     loadCollections().catch((err) => {
-      errorEl.textContent = err instanceof Error ? err.message : String(err);
+      const message = err instanceof Error ? err.message : String(err);
+      errorEl.textContent = message;
+      notify(message, "error");
     });
   </script>
 </body>

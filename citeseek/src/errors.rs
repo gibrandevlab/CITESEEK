@@ -17,9 +17,12 @@ pub enum AppError {
     Io(#[from] std::io::Error),
     #[error("JSON tidak valid: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("tidak ditemukan: {0}")]
+    /// The message carries its own context (e.g. "paper X tidak ditemukan"),
+    /// so the user does not see a redundant generic prefix.
+    #[error("{0}")]
     NotFound(String),
-    #[error("permintaan tidak valid: {0}")]
+    /// Like NotFound, validation messages are written as complete sentences.
+    #[error("{0}")]
     BadRequest(String),
     #[error("kesalahan internal: {0}")]
     Internal(String),
