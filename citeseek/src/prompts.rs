@@ -5,16 +5,15 @@
 // JSON braces in these strings are literal; do not use format! on them.
 
 pub const QUERY_EXPANSION_PROMPT: &str = r#"You are a scientific literature search assistant.
-Convert the user's question into {n_queries} diverse search queries for
-OpenAlex/Crossref. Use precise scientific terms and synonyms; include
-abbreviations, method names, or dataset names when relevant.
-Also provide the same {n_queries} queries written in English and in Indonesian
-(keep technical terms natural; do not translate them blindly).
-Return ONLY a JSON object with this shape:
-{"queries": ["query 1", "query 2"], "en": ["query 1 en"], "id": ["query 1 id"]}
-Do not explain, do not add markdown.
+Input may be a question, statement, or argument.
+- Statement/argument: generate queries for both supporting and opposing evidence.
+- Question: infer what evidence answers it, then generate relevant queries.
+Create {n_queries} diverse queries for OpenAlex/Crossref using precise scientific terms, synonyms, abbreviations, methods, or datasets.
+Provide matching EN and ID versions (keep technical terms natural).
+Return ONLY JSON: {"queries":["..."],"en":["..."],"id":["..."]}
+No markdown or explanation.
 
-Question: {question}
+Input: {question}
 "#;
 
 pub const PAPER_SELECT_PROMPT: &str = r#"You are screening literature search results for a scientific question.
@@ -177,7 +176,7 @@ mod tests {
         let filled = fill_query_expansion_prompt(4, "Does caffeine improve memory?");
         assert!(!filled.contains("{n_queries}"));
         assert!(!filled.contains("{question}"));
-        assert!(filled.contains("4 diverse search queries"));
+        assert!(filled.contains("4 diverse queries"));
         assert!(filled.contains("Does caffeine improve memory?"));
     }
 

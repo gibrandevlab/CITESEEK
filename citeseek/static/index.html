@@ -583,6 +583,55 @@ section { margin-top: 1.25rem; }
       </div>
       <div class="status-line"><span id="progress" class="muted"></span><button type="button" id="cancel-search" hidden>Batal</button></div>
       <div id="source-status" class="source-status" aria-label="Status sumber"></div>
+      <div id="search-loading" class="search-loading" hidden aria-live="polite">
+        <div class="search-loading-head">
+          <span class="search-spinner" aria-hidden="true"></span>
+          <div class="search-loading-text">
+            <strong id="search-loading-title">Menyiapkan pencarian…</strong>
+            <span id="search-loading-sub" class="muted">Mengubah input menjadi query ilmiah & mencari di berbagai sumber.</span>
+          </div>
+        </div>
+        <div class="search-loading-track"><div id="search-loading-bar" class="search-loading-bar"></div></div>
+      </div>
+      <style>
+        .search-loading {
+          margin-top: 12px;
+          padding: 14px 16px;
+          border-radius: 12px;
+          border: 1px solid var(--border, rgba(120,130,150,0.22));
+          background: var(--surface, rgba(255,255,255,0.04));
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          animation: csFadeIn 0.25s ease;
+        }
+        .search-loading[hidden] { display: none; }
+        .search-loading-head { display: flex; align-items: center; gap: 12px; }
+        .search-spinner {
+          width: 22px; height: 22px; flex-shrink: 0;
+          border-radius: 50%;
+          border: 2.5px solid rgba(99,102,241,0.22);
+          border-top-color: var(--accent, #6366f1);
+          animation: csSpin 0.8s linear infinite;
+        }
+        .search-loading-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+        .search-loading-text strong { font-size: 0.95rem; }
+        .search-loading-text span { font-size: 0.82rem; }
+        .search-loading-track {
+          height: 5px; width: 100%; border-radius: 999px; overflow: hidden;
+          background: rgba(120,130,150,0.18);
+        }
+        .search-loading-bar {
+          height: 100%; width: 18%; border-radius: 999px;
+          background: linear-gradient(90deg, var(--accent, #6366f1), #38bdf8, var(--accent, #6366f1));
+          background-size: 200% 100%;
+          transition: width 0.35s ease;
+          animation: csShimmer 1.6s linear infinite;
+        }
+        @keyframes csSpin { to { transform: rotate(360deg); } }
+        @keyframes csShimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+        @keyframes csFadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+      </style>
     </form>
     <div class="prompt-chips" id="prompt-chips">
       <button type="button" class="chip">Apakah kafein terbukti meningkatkan memori kerja jangka pendek?</button>
@@ -1202,6 +1251,12 @@ section { margin-top: 1.25rem; }
       submitButton.disabled = true;
       cancelSearchButton.hidden = false;
       progressEl.textContent = "Memulai pencarian...";
+      setSearchLoading(
+        true,
+        "Menyiapkan pencarian…",
+        "Mengubah input menjadi query ilmiah & menyiapkan sumber.",
+        12
+      );
       shell.sessions.setActive(null);
       setUrlSession(null);
       shell.sources.clear();
@@ -1219,12 +1274,19 @@ section { margin-top: 1.25rem; }
         const eventName = name || (data && data.event);
         if (eventName === "started") {
           sessionId = data.session_id || null;
+          if (sessionId) saveActiveSearch(sessionId, payload.question);
           totalSources = Array.isArray(data.sources) ? data.sources.length : 0;
           doneSources = 0;
           resetSourceStatus(data.sources);
           shell.sources.setPhase(phaseText());
           shell.sources.setSkeleton(totalSources);
           progressEl.textContent = phaseText();
+          setSearchLoading(
+            true,
+            phaseText(),
+            "Anda bisa pindah halaman — pencarian tetap berjalan di latar belakang.",
+            20
+          );
           return;
         }
         if (eventName === "source_done") {
@@ -1233,6 +1295,13 @@ section { margin-top: 1.25rem; }
           shell.sources.setPhase(phaseText());
           shell.sources.setSkeleton(Math.max(0, totalSources - doneSources));
           progressEl.textContent = phaseText();
+          const pct = totalSources > 0 ? 20 + Math.round((doneSources / totalSources) * 55) : 50;
+          setSearchLoading(
+            true,
+            phaseText(),
+            "Mengumpulkan paper dari " + (data.label || "sumber") + "…",
+            pct
+          );
           if (data.warning) addWarning(data.warning);
           for (const paper of (Array.isArray(data.papers) ? data.papers : [])) {
             const key = CiteSeekShell.paperKey(paper);
@@ -1264,9 +1333,17 @@ section { margin-top: 1.25rem; }
           shell.sources.setPhase("Menghitung kemiripan");
           shell.sources.setSkeleton(0);
           progressEl.textContent = "Menghitung kemiripan...";
+          setSearchLoading(
+            true,
+            "Menghitung skor kemiripan…",
+            "Meranking kandidat paper berdasarkan relevansi dengan input Anda.",
+            85
+          );
           return;
         }
         if (eventName === "final") {
+          clearActiveSearch();
+          setSearchLoading(false);
           shell.sources.setPhase("Menyusun peringkat");
           const response = data.response || {};
           const papers = applyFinal(response);
@@ -1340,6 +1417,8 @@ section { margin-top: 1.25rem; }
           showToast(message, "error");
           progressEl.textContent = "";
         }
+        clearActiveSearch();
+        setSearchLoading(false);
         shell.sources.stopLoading();
         shell.sources.setSkeleton(0);
       } finally {
@@ -1513,7 +1592,90 @@ section { margin-top: 1.25rem; }
       },
     });
 
+    const ACTIVE_SEARCH_KEY = "citeseek_active_search";
+    const loadingCard = document.getElementById("search-loading");
+    const loadingTitle = document.getElementById("search-loading-title");
+    const loadingSub = document.getElementById("search-loading-sub");
+    const loadingBar = document.getElementById("search-loading-bar");
+
+    function setSearchLoading(show, title, sub, pct) {
+      if (!loadingCard) return;
+      loadingCard.hidden = !show;
+      if (!show) return;
+      if (title) loadingTitle.textContent = title;
+      if (sub) loadingSub.textContent = sub;
+      if (typeof pct === "number") {
+        loadingBar.style.width = Math.max(8, Math.min(100, pct)) + "%";
+      }
+    }
+
+    function saveActiveSearch(sessionId, question) {
+      try {
+        sessionStorage.setItem(ACTIVE_SEARCH_KEY, JSON.stringify({ sessionId, question, startedAt: Date.now() }));
+      } catch (err) { /* ignore storage errors */ }
+    }
+
+    function clearActiveSearch() {
+      try {
+        sessionStorage.removeItem(ACTIVE_SEARCH_KEY);
+      } catch (err) { /* ignore storage errors */ }
+    }
+
+    async function resumeActiveSearchIfAny() {
+      let saved = null;
+      try {
+        saved = JSON.parse(sessionStorage.getItem(ACTIVE_SEARCH_KEY) || "null");
+      } catch (err) {
+        saved = null;
+      }
+      if (!saved || !saved.sessionId) return;
+      if (Date.now() - (saved.startedAt || 0) > 10 * 60 * 1000) {
+        clearActiveSearch();
+        return;
+      }
+      if (saved.question && !questionEl.value) questionEl.value = saved.question;
+      setSearchLoading(
+        true,
+        "Pencarian masih berjalan di latar belakang…",
+        "Hasil akan otomatis dimuat begitu selesai.",
+        45
+      );
+      progressEl.textContent = "Melanjutkan pencarian di latar belakang…";
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        try {
+          const resp = await fetch("/api/sessions/" + encodeURIComponent(saved.sessionId));
+          if (resp.ok) {
+            const detail = await resp.json();
+            if (detail && (detail.status === "done" || detail.status === "partial")) {
+              clearActiveSearch();
+              setSearchLoading(false);
+              progressEl.textContent = "";
+              if (typeof openSession === "function") {
+                await openSession(saved.sessionId);
+              } else {
+                setUrlSession(saved.sessionId);
+                window.location.reload();
+              }
+              showToast("Hasil pencarian latar belakang berhasil dimuat.", "success");
+              return;
+            }
+            if (detail && detail.status === "error") {
+              clearActiveSearch();
+              setSearchLoading(false);
+              progressEl.textContent = "";
+              return;
+            }
+          }
+        } catch (err) { /* retry */ }
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+      setSearchLoading(false);
+      progressEl.textContent = "";
+    }
+
     cancelSearchButton.addEventListener("click", () => {
+      clearActiveSearch();
+      setSearchLoading(false);
       abortSearch();
       errorEl.textContent = "";
       progressEl.textContent = "Pencarian dibatalkan.";
@@ -1543,15 +1705,11 @@ section { margin-top: 1.25rem; }
       });
     });
 
-    window.addEventListener("pagehide", () => {
-      if (searchAbort) {
-        try {
-          searchAbort.abort();
-        } catch (err) {
-          /* already finished */
-        }
-      }
-    });
+    // Jangan batalkan pencarian saat user pindah halaman; biarkan backend
+    // menyelesaikan dan menyimpan sesi sehingga hasil bisa otomatis dimuat.
+    window.addEventListener("pagehide", () => {});
+
+    resumeActiveSearchIfAny();
 
     loadCollections().catch((err) => {
       errorEl.textContent = err instanceof Error ? err.message : String(err);
