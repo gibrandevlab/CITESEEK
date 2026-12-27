@@ -141,6 +141,10 @@ pub struct Filters {
     /// "en", "id", or None for all languages.
     #[serde(default)]
     pub language: Option<String>,
+    /// Document category filter ("article", "preprint", "book", "book-chapter",
+    /// "proceedings-article", "dissertation", "report", "dataset"), or None for all.
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

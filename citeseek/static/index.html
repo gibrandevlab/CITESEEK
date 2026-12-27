@@ -509,6 +509,9 @@ section { margin-top: 1.25rem; }
 .modal .modal-actions { justify-content: flex-end; margin-top: 1rem; }
   </style>
   <link rel="stylesheet" href="/static/assets/citeseek-shell.css">
+  <link rel="stylesheet" href="/static/assets/citeseek-ui.css">
+<!-- sebelum </body> -->
+<script src="/static/assets/citeseek-ui.js" defer></script>
 </head>
 <body>
   <nav class="rail" aria-label="Navigasi utama">
@@ -556,6 +559,19 @@ section { margin-top: 1.25rem; }
                 <option value="">Semua</option>
                 <option value="en">EN</option>
                 <option value="id">ID</option>
+              </select>
+            </label>
+            <label title="Hanya mencari di sumber yang menyediakan kategori dokumen yang dipilih">Kategori
+              <select id="category-filter" aria-label="Filter kategori dokumen">
+                <option value="">Semua</option>
+                <option value="article">Artikel Jurnal</option>
+                <option value="preprint">Preprint</option>
+                <option value="book">Buku</option>
+                <option value="book-chapter">Bab Buku</option>
+                <option value="proceedings-article">Prosiding / Konferensi</option>
+                <option value="dissertation">Disertasi / Tesis</option>
+                <option value="report">Laporan</option>
+                <option value="dataset">Dataset</option>
               </select>
             </label>
             <label title="Menyaring hasil agar hanya menampilkan artikel jurnal ilmiah, mengecualikan preprint atau prosiding"><input type="checkbox" id="journal-only"> Hanya Jurnal <span class="hint" aria-hidden="true">?</span></label>
@@ -1291,6 +1307,7 @@ section { margin-top: 1.25rem; }
       document.getElementById("journal-only").checked = Boolean(filters.journal_only);
       document.getElementById("pdf-available").checked = Boolean(filters.pdf_available);
       document.getElementById("language-filter").value = filters.language || "";
+      document.getElementById("category-filter").value = filters.category || "";
     }
 
     function renderSearchSession(session) {
@@ -1460,6 +1477,7 @@ section { margin-top: 1.25rem; }
           journal_only: document.getElementById("journal-only").checked,
           pdf_available: document.getElementById("pdf-available").checked,
           language: document.getElementById("language-filter").value || null,
+          category: document.getElementById("category-filter").value || null,
         },
       });
     });

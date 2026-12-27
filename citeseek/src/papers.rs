@@ -237,6 +237,7 @@ mod tests {
             journal_only: true,
             pdf_available: true,
             language: None,
+            category: None,
         };
         let mut papers = vec![old, new, preprint, no_pdf];
         apply_filters(&mut papers, &filters);

@@ -1,11 +1,12 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::errors::AppError;
+use crate::ingestion::strip_common_page_furniture;
 use crate::llm::{ChatMessage, LlmClient, parse_json_value};
 use crate::models::{Chunk, Paper};
 use crate::prompts::{
@@ -14,6 +15,16 @@ use crate::prompts::{
 
 const SUMMARY_CONCURRENCY: usize = 3;
 const MIN_RELEVANCE: f64 = 6.0;
+const STOP_WORDS: &[&str] = &[
+    "and", "are", "but", "for", "from", "have", "has", "that", "the", "their", "there",
+    "these", "this", "those", "was", "were", "with", "what", "when", "where", "which",
+    "who", "why", "how", "into", "about", "than", "then", "they", "them", "also", "such",
+    "can", "could", "would", "should", "not", "its", "our", "you", "your", "yang", "dan",
+    "dari", "dalam", "dengan", "untuk", "pada", "adalah", "atau", "ini", "itu", "sebagai",
+    "oleh", "akan", "tidak", "juga", "dapat", "bisa", "mereka", "kita", "kami", "saya",
+    "apa", "apakah", "bagaimana", "mengapa", "kapan", "dimana", "mana", "bahwa", "karena",
+    "jika", "maka", "lebih", "serta", "telah", "sudah", "belum", "hanya", "secara",
+];
 
 #[derive(Debug, Clone)]
 pub struct EvidenceItem {
@@ -47,6 +58,147 @@ pub struct AnswerResult {
 
 fn truncate_chars(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
+}
+
+fn is_abbreviation_before(text: &str, dot_index: usize) -> bool {
+    let prefix = &text[..dot_index];
+    let token = prefix
+        .rsplit(|ch: char| ch.is_whitespace() || matches!(ch, '(' | '[' | '"' | '\''))
+        .next()
+        .unwrap_or("");
+    let normalized = token
+        .trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '.')
+        .to_lowercase();
+    if normalized.len() <= 3 && normalized.contains('.') {
+        return true;
+    }
+    matches!(
+        normalized.as_str(),
+        "al"
+            | "vol"
+            | "no"
+            | "nos"
+            | "pp"
+            | "p"
+            | "fig"
+            | "figs"
+            | "eq"
+            | "eqs"
+            | "etc"
+            | "dr"
+            | "mr"
+            | "mrs"
+            | "ms"
+            | "prof"
+            | "st"
+            | "vs"
+            | "jr"
+            | "sr"
+            | "inc"
+            | "ltd"
+            | "co"
+            | "ed"
+            | "eds"
+            | "approx"
+            | "ca"
+            | "cf"
+            | "ch"
+            | "sec"
+            | "e.g"
+            | "i.e"
+    )
+}
+
+fn split_sentences(text: &str) -> Vec<String> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut sentences = Vec::new();
+    let mut start = 0usize;
+    for (pos, &(index, ch)) in chars.iter().enumerate() {
+        if !matches!(ch, '.' | '!' | '?') {
+            continue;
+        }
+        if ch == '.' && is_abbreviation_before(text, index) {
+            continue;
+        }
+        let mut next = pos + 1;
+        if next >= chars.len() || !chars[next].1.is_whitespace() {
+            continue;
+        }
+        while next < chars.len() && chars[next].1.is_whitespace() {
+            next += 1;
+        }
+        if next >= chars.len() {
+            continue;
+        }
+        let after = chars[next].1;
+        let starts_sentence = after.is_uppercase()
+            || matches!(after, '"' | '\'' | '\u{201C}' | '\u{2018}' | '(' | '[' | '\u{00AB}');
+        if !starts_sentence {
+            continue;
+        }
+        let end = index + ch.len_utf8();
+        let sentence = text[start..end].trim();
+        if !sentence.is_empty() {
+            sentences.push(sentence.to_string());
+        }
+        start = chars[next].0;
+    }
+    let tail = text[start..].trim();
+    if !tail.is_empty() {
+        sentences.push(tail.to_string());
+    }
+    sentences
+}
+
+fn content_terms(text: &str) -> HashSet<String> {
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 4)
+        .map(|word| word.to_lowercase())
+        .filter(|word| !STOP_WORDS.contains(&word.as_str()))
+        .collect()
+}
+
+/// Pick a contiguous 2-3 sentence window from the chunk. Contiguous text keeps
+/// the displayed citation readable and gives the viewer's start/end anchors a
+/// reasonable distance to bridge. The window with the most question terms wins;
+/// ties prefer the shorter (two-sentence) window.
+fn select_citation_text(text: &str, question: &str) -> String {
+    let cleaned = strip_common_page_furniture(text);
+    let sentences = split_sentences(&cleaned);
+    if sentences.is_empty() {
+        return cleaned;
+    }
+    if sentences.len() <= 2 {
+        return sentences.join(" ");
+    }
+    let query_terms = content_terms(question);
+    let sentence_scores: Vec<usize> = sentences
+        .iter()
+        .map(|sentence| {
+            let terms = content_terms(sentence);
+            terms
+                .iter()
+                .filter(|term| query_terms.contains(*term))
+                .count()
+        })
+        .collect();
+    let mut best_start = 0usize;
+    let mut best_len = 2usize;
+    let mut best_score = 0usize;
+    for len in [2usize, 3usize] {
+        if sentences.len() < len {
+            continue;
+        }
+        for start in 0..=sentences.len() - len {
+            let score: usize = sentence_scores[start..start + len].iter().sum();
+            if score > best_score {
+                best_start = start;
+                best_len = len;
+                best_score = score;
+            }
+        }
+    }
+    sentences[best_start..best_start + best_len].join(" ")
 }
 
 fn citation_label(paper: &Paper, chunk: &Chunk) -> String {
@@ -203,7 +355,11 @@ pub fn format_citations(
     (output, used)
 }
 
-fn build_sources(entries: &[(String, EvidenceItem)], used: &[String]) -> Vec<SourceGroup> {
+fn build_sources(
+    entries: &[(String, EvidenceItem)],
+    used: &[String],
+    question: &str,
+) -> Vec<SourceGroup> {
     let mut groups: Vec<SourceGroup> = Vec::new();
     for key in used {
         let Some((_, item)) = entries.iter().find(|(entry_key, _)| entry_key == key) else {
@@ -214,7 +370,7 @@ fn build_sources(entries: &[(String, EvidenceItem)], used: &[String]) -> Vec<Sou
             page: item.chunk.page,
             is_abstract: item.chunk.is_abstract,
             chunk_index: item.chunk.chunk_index,
-            text: item.chunk.text.clone(),
+            text: select_citation_text(&item.chunk.text, question),
             label: item
                 .paper
                 .citation_label(item.chunk.page, item.chunk.is_abstract),
@@ -334,7 +490,7 @@ pub async fn answer_question(
         .into_iter()
         .map(|(key, item, _)| (key, item))
         .collect();
-    let sources = build_sources(&entries, &used);
+    let sources = build_sources(&entries, &used, question);
     Ok(AnswerResult {
         answer,
         sources,
@@ -434,7 +590,7 @@ mod tests {
             ),
         ];
         let used = vec!["S1".to_string(), "S2".to_string(), "S3".to_string()];
-        let groups = build_sources(&entries, &used);
+        let groups = build_sources(&entries, &used, "");
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].paper.id.as_deref(), Some("paper-a"));
         assert_eq!(groups[0].citations.len(), 2);
@@ -448,6 +604,17 @@ mod tests {
         assert!(groups[1].citations[0].is_abstract);
         assert_eq!(groups[1].citations[0].page, None);
         assert_eq!(groups[1].citations[0].label, "[Anonim, 2023, Abstrak]");
+    }
+
+    #[test]
+    fn citation_text_keeps_two_or_three_relevant_sentences() {
+        let text = "Latar belakang penelitian ini. Pupuk mahal menekan petani. Petani sawit menghadapi biaya produksi tinggi. Kesimpulan umum.";
+        let selected = select_citation_text(text, "mengapa petani sawit kesulitan biaya pupuk");
+        assert!(selected.contains("Pupuk mahal menekan petani"));
+        assert!(selected.contains("Petani sawit menghadapi biaya produksi tinggi"));
+        assert!(!selected.contains("Latar belakang"));
+        assert!(!selected.contains("Kesimpulan umum"));
+        assert!(selected.split(". ").count() <= 3);
     }
 
     #[test]

@@ -15,6 +15,7 @@
 
   var RETRY_MS = 500;
   var MAX_RETRIES = 8;
+  var SEARCH_CHAR = /[\p{L}\p{N}]/u;
 
   var LIGATURES = {
     "\uFB00": "ff",
@@ -46,12 +47,16 @@
     pageApplied: false,
     readySent: false,
     targetPage: initialPage || 0,
-    query: normalizeQuery(initialHighlight),
+    rawQuery: initialHighlight,
+    query: "",
+    queryText: "",
+    hasGap: false,
     rev: initialRev,
     attempt: 0,
     retryTimer: null,
     textHandler: null,
-    retries: 0
+    retries: 0,
+    missingSent: false
   };
 
   function parsePage(value) {
@@ -80,7 +85,11 @@
     return ch.toLowerCase();
   }
 
-  function normalizeQuery(value) {
+  function isSearchChar(ch) {
+    return SEARCH_CHAR.test(ch);
+  }
+
+  function normalizeQueryText(value) {
     var text = String(value || "");
     text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
     text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
@@ -105,6 +114,16 @@
       prevSpace = false;
     }
     return out.trim().replace(/- (?=[a-z])/g, "");
+  }
+
+  function normalizeQuery(value) {
+    var text = normalizeQueryText(value);
+    var out = "";
+    for (var i = 0; i < text.length; i += 1) {
+      var ch = text.charAt(i);
+      if (isSearchChar(ch)) out += ch;
+    }
+    return out;
   }
 
   function injectStyle() {
@@ -134,8 +153,9 @@
     return spans;
   }
 
-  // Slide one text-layer page into a single normalized string while keeping a
-  // map from every normalized character back to its span and original offset.
+  // Slide one text-layer page into a lowercase alphanumeric-only search string
+  // while keeping a map from every search character back to its span and
+  // original offset. Spaces and punctuation are intentionally discarded.
   function buildStream(spans) {
     var chars = [];
     var map = [];
@@ -181,7 +201,9 @@
       map.pop();
     }
 
-    // Drop line-break hyphenation ("computa- tional" -> "computational").
+    // Drop line-break hyphenation ("computa- tional" -> "computational") and
+    // then keep only letters/digits. Dropping the remaining punctuation and
+    // spaces makes extraction differences such as "Re source" harmless.
     var outChars = [];
     var outMap = [];
     for (var k = 0; k < joined.length; k += 1) {
@@ -193,51 +215,105 @@
         k += 1;
         continue;
       }
-      outChars.push(joined.charAt(k));
+      var searchChar = joined.charAt(k);
+      if (!isSearchChar(searchChar)) continue;
+      outChars.push(searchChar);
       outMap.push(map[k]);
     }
 
     return { text: outChars.join(""), map: outMap, spans: spans };
   }
 
-  function buildCandidates(query) {
+  function buildCandidates(queryText) {
     var candidates = [];
     function add(candidate) {
-      candidate = String(candidate || "").replace(/^\s+|\s+$/g, "");
-      if (!candidate) return;
-      if (candidates.indexOf(candidate) !== -1) return;
-      candidates.push(candidate);
+      var key = normalizeQuery(candidate);
+      if (key.length < 25) return;
+      if (candidates.indexOf(key) !== -1) return;
+      candidates.push(key);
     }
 
-    add(query);
+    add(queryText);
 
-    var sentences = query.match(/[^.!?]+[.!?]*/g) || [];
+    var sentences = String(queryText || "").match(/[^.!?]+[.!?]*/g) || [];
     for (var s = 0; s < sentences.length; s += 1) {
-      if (sentences[s].trim().length >= 12) add(sentences[s]);
+      add(sentences[s]);
     }
 
-    var words = query.split(" ");
-    var sizes = [8, 6, 5, 4, 3];
+    var words = String(queryText || "").split(" ");
+    var sizes = [12, 10, 8, 6, 5, 4, 3];
     for (var z = 0; z < sizes.length; z += 1) {
       var size = sizes[z];
       if (words.length <= size) continue;
       for (var start = 0; start + size <= words.length; start += 1) {
         var phrase = words.slice(start, start + size).join(" ");
-        if (phrase.length >= 12) add(phrase);
+        add(phrase);
       }
     }
     return candidates;
   }
 
-  function findMatch(stream, query) {
-    var candidates = buildCandidates(query);
+  function findAnchorMatch(stream, query, hasGap) {
+    var length = query.length;
+    if (!length) return null;
+    var text = stream.text;
+    if (length < 80) {
+      var exact = text.indexOf(query);
+      return exact === -1 ? null : { start: exact, end: exact + length };
+    }
+
+    // 48 is inside the requested 40-60 character anchor range. The start and
+    // end anchors bridge spacing, punctuation, and minor extraction changes
+    // between lopdf and PDF.js without searching for a large exact substring.
+    var size = 48;
+    var startAnchor = query.slice(0, size);
+    var endAnchor = query.slice(length - size);
+    var maxSpan = Math.ceil(length * 1.5);
+    var startPos = text.indexOf(startAnchor);
+    while (startPos !== -1) {
+      var endPos = text.indexOf(endAnchor, startPos + 1);
+      if (endPos === -1) {
+        return { start: startPos, end: Math.min(text.length, startPos + length) };
+      }
+      if (hasGap || endPos + size - startPos <= maxSpan) {
+        return { start: startPos, end: endPos + size };
+      }
+      startPos = text.indexOf(startAnchor, startPos + 1);
+    }
+    return null;
+  }
+
+  function isWordBoundary(stream, index) {
+    var mapped = stream.map[index];
+    if (!mapped) return false;
+    var span = stream.spans[mapped.span];
+    var text = span && span.textContent ? span.textContent : "";
+    if (mapped.char <= 0) return true;
+    var previous = foldChar(text.charAt(mapped.char - 1));
+    if (!previous) return true;
+    return !isSearchChar(previous.charAt(0));
+  }
+
+  function findFallbackMatch(stream, queryText) {
+    var candidates = buildCandidates(queryText);
     for (var i = 0; i < candidates.length; i += 1) {
-      var index = stream.text.indexOf(candidates[i]);
-      if (index !== -1) {
-        return { start: index, end: index + candidates[i].length };
+      var from = 0;
+      while (from <= stream.text.length - candidates[i].length) {
+        var index = stream.text.indexOf(candidates[i], from);
+        if (index === -1) break;
+        if (isWordBoundary(stream, index)) {
+          return { start: index, end: index + candidates[i].length };
+        }
+        from = index + 1;
       }
     }
     return null;
+  }
+
+  function findMatch(stream, query, queryText, hasGap) {
+    var anchored = findAnchorMatch(stream, query, hasGap);
+    if (anchored) return anchored;
+    return findFallbackMatch(stream, queryText);
   }
 
   function clearHighlights(root) {
@@ -305,6 +381,30 @@
     return ranges;
   }
 
+  function sendParentMessage(data) {
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(data, "*");
+      }
+    } catch (_err) {
+      /* hosting page is not the CiteSeek shell */
+    }
+  }
+
+  function sendMissing() {
+    if (state.missingSent) return;
+    state.missingSent = true;
+    sendParentMessage({
+      type: "citeseek:highlight-missing",
+      rev: state.rev,
+      message: "teks tidak ditemukan di halaman ini"
+    });
+  }
+
+  function sendFound() {
+    sendParentMessage({ type: "citeseek:highlight-found", rev: state.rev });
+  }
+
   function attemptHighlight() {
     var pageEl = findPageElement(state.targetPage);
     if (!pageEl) return false;
@@ -314,8 +414,11 @@
     if (!spans.length) return false;
     var stream = buildStream(spans);
     if (!stream.text) return false;
-    var match = findMatch(stream, state.query);
-    if (!match) return false;
+    var match = findMatch(stream, state.query, state.queryText, state.hasGap);
+    if (!match) {
+      sendMissing();
+      return false;
+    }
     var ranges = collectRanges(stream, match.start, match.end);
     var keys = Object.keys(ranges);
     for (var i = 0; i < keys.length; i += 1) {
@@ -323,10 +426,15 @@
       wrapRange(stream.spans[Number(keys[i])], range.start, range.end);
     }
     var mark = pageEl.querySelector("mark.citeseek-highlight");
-    if (mark && typeof mark.scrollIntoView === "function") {
+    if (!mark) {
+      sendMissing();
+      return false;
+    }
+    if (typeof mark.scrollIntoView === "function") {
       mark.scrollIntoView({ behavior: "smooth", block: "center" });
     }
-    return !!mark;
+    sendFound();
+    return true;
   }
 
   function stopAttempt() {
@@ -368,6 +476,7 @@
     if (state.retryTimer === null) {
       if (state.retries >= MAX_RETRIES) {
         stopAttempt();
+        sendMissing();
         return;
       }
       state.retries += 1;
@@ -390,9 +499,14 @@
         : state.app && state.app.pdfViewer && state.app.pdfViewer.currentPageNumber
           ? state.app.pdfViewer.currentPageNumber
           : 1;
-    state.query = normalizeQuery(query);
+    var rawQuery = String(query || "");
+    state.rawQuery = rawQuery;
+    state.queryText = normalizeQueryText(rawQuery);
+    state.query = normalizeQuery(rawQuery);
+    state.hasGap = rawQuery.indexOf("\u2026") !== -1;
     state.rev = rev;
     state.retries = 0;
+    state.missingSent = false;
     if (!state.docLoaded) return;
     if (navigate && state.targetPage > 0) {
       try {
@@ -433,8 +547,8 @@
       }
     }
     sendReady();
-    if (state.query) {
-      startHighlight(state.targetPage, state.query, state.rev, false);
+    if (state.rawQuery) {
+      startHighlight(state.targetPage, state.rawQuery, state.rev, false);
     }
   }
 
@@ -449,9 +563,9 @@
     if (rev <= state.rev) return;
     state.rev = rev;
     if (page > 0) state.targetPage = page;
-    state.query = normalizeQuery(query);
+    state.rawQuery = query;
     if (!state.docLoaded) return;
-    startHighlight(state.targetPage, state.query, state.rev, page > 0);
+    startHighlight(state.targetPage, query, state.rev, page > 0);
   }
 
   function init() {

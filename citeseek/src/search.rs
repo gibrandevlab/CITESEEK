@@ -34,6 +34,49 @@ const SEARCH_SOURCES: &[Source] = &[
     Source::Doaj,
 ];
 
+fn source_supports_category(source: Source, category: Option<&str>) -> bool {
+    let Some(cat) = category.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    match cat.to_ascii_lowercase().as_str() {
+        "article" => matches!(
+            source,
+            Source::OpenAlex
+                | Source::Crossref
+                | Source::SemanticScholar
+                | Source::PubMed
+                | Source::EuropePmc
+                | Source::Doaj
+        ),
+        "preprint" => matches!(
+            source,
+            Source::OpenAlex
+                | Source::Crossref
+                | Source::SemanticScholar
+                | Source::Arxiv
+                | Source::PubMed
+                | Source::EuropePmc
+        ),
+        "book" | "book-chapter" => matches!(
+            source,
+            Source::OpenAlex
+                | Source::Crossref
+                | Source::SemanticScholar
+                | Source::PubMed
+                | Source::EuropePmc
+        ),
+        "proceedings-article" | "dissertation" => matches!(
+            source,
+            Source::OpenAlex | Source::Crossref | Source::SemanticScholar | Source::EuropePmc
+        ),
+        "report" | "dataset" => matches!(
+            source,
+            Source::OpenAlex | Source::Crossref | Source::EuropePmc
+        ),
+        _ => true,
+    }
+}
+
 fn source_label(source: Source) -> &'static str {
     match source {
         Source::OpenAlex => "OpenAlex",
@@ -535,9 +578,17 @@ async fn run_search_inner(
             "pertanyaan tidak boleh kosong".to_string(),
         ));
     }
+    let category = request
+        .filters
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
     let sources: Vec<SourceDescriptor> = SEARCH_SOURCES
         .iter()
-        .filter(|source| state.source_runtime.enabled(**source))
+        .filter(|source| {
+            state.source_runtime.enabled(**source) && source_supports_category(**source, category)
+        })
         .map(|source| SourceDescriptor {
             id: source.as_str().to_string(),
             label: source_label(*source).to_string(),
@@ -573,7 +624,9 @@ async fn run_search_inner(
     let (tasks, used_fallback) = build_source_tasks(&expansion, detected_language, &question);
     let tasks: Vec<(Source, String)> = tasks
         .into_iter()
-        .filter(|(source, _)| state.source_runtime.enabled(*source))
+        .filter(|(source, _)| {
+            state.source_runtime.enabled(*source) && source_supports_category(*source, category)
+        })
         .collect();
     if used_fallback {
         warnings.push(

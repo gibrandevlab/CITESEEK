@@ -58,9 +58,26 @@
     while (node && node.firstChild) node.removeChild(node.firstChild);
   }
 
-  // Build a short, printable anchor from a citation/snippet so the PDF viewer
-  // can find it in the text layer. Ellipses and Markdown markers are removed
-  // and the result is cut at a sentence/word boundary (120-200 characters).
+  // Remove page furniture that is commonly glued into extracted PDF text.
+  // Repeated running lines are removed by the backend before chunking; these
+  // patterns cover legacy chunks and snippets that already exist in history.
+  function stripPageFurniture(value) {
+    var text = String(value || "");
+    text = text.replace(/\b\d{1,5}\s*\|\s*P\s*a\s*g\s*e\b/gi, " ");
+    text = text.replace(/\|\s*P\s*a\s*g\s*e\b/gi, " ");
+    text = text.replace(/\bVol\.?\s*\d+\s*(?:No\.?\s*\d+)?\s*\.?/gi, " ");
+    text = text.replace(
+      /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s*[-\u2013\u2014]\s*(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{4}\b/gi,
+      " "
+    );
+    text = text.replace(/\b(?:https?:\/\/|www\.|doi\.org\/)\S+/gi, " ");
+    return text;
+  }
+
+  // Build a printable anchor from a citation/snippet so the PDF viewer can
+  // find it in the text layer. The full citation is sent (up to ~1500 chars);
+  // longer texts keep their beginning and end so the viewer can use anchors
+  // at both ends. The middle is deliberately marked with an ellipsis.
   function buildHighlightAnchor(value) {
     var text = String(value || "");
     text = text.replace(/[\u2026]+/g, " ").replace(/\.{3,}/g, " ");
@@ -70,21 +87,18 @@
     text = text.replace(/^\s{0,3}>\s?/gm, " ");
     text = text.replace(/^\s{0,3}(?:[-*+]|\d+[.)])\s+/gm, " ");
     text = text.replace(/[*_`~]{1,3}/g, " ");
+    text = stripPageFurniture(text);
     text = text.replace(/\s+/g, " ").trim();
     if (!text) return "";
-    var max = 200;
-    var min = 120;
+    var max = 1500;
     if (text.length <= max) return text;
-    var slice = text.slice(0, max);
-    var sentenceEnd = Math.max(
-      slice.lastIndexOf(". "),
-      slice.lastIndexOf("! "),
-      slice.lastIndexOf("? ")
-    );
-    if (sentenceEnd + 1 >= min) return slice.slice(0, sentenceEnd + 1).trim();
-    var space = slice.lastIndexOf(" ");
-    if (space >= min) return slice.slice(0, space).trim();
-    return slice.trim();
+    var marker = " \u2026 ";
+    var half = Math.max(1, Math.floor((max - marker.length) / 2));
+    var head = text.slice(0, half).replace(/\s+\S*$/, "").trim();
+    var tail = text.slice(text.length - half).replace(/^\S*\s+/, "").trim();
+    if (!head) head = text.slice(0, half).trim();
+    if (!tail) tail = text.slice(text.length - half).trim();
+    return head + marker + tail;
   }
 
   // The reused PDF iframe reports when its document (and companion script) is
@@ -97,11 +111,27 @@
     viewerBridgeListening = true;
     global.addEventListener("message", function (event) {
       var data = event.data;
-      if (!data || data.type !== "citeseek:ready") return;
+      if (!data) return;
+      var isReady = data.type === "citeseek:ready";
+      var isMissing = data.type === "citeseek:highlight-missing";
+      var isFound = data.type === "citeseek:highlight-found";
+      if (!isReady && !isMissing && !isFound) return;
       var frame = document.querySelector("#cs-viewer-frame iframe");
       if (!frame || event.source !== frame.contentWindow) return;
       if (data.rev !== undefined && Number(data.rev) !== viewerBridge.rev) return;
-      viewerBridge.ready = true;
+      if (isReady) {
+        viewerBridge.ready = true;
+        return;
+      }
+      var messageEl = document.getElementById("cs-viewer-message");
+      if (!messageEl) return;
+      if (isMissing) {
+        messageEl.textContent = data.message || "teks tidak ditemukan di halaman ini";
+        messageEl.hidden = false;
+      } else if (messageEl.textContent === "teks tidak ditemukan di halaman ini") {
+        messageEl.textContent = "";
+        messageEl.hidden = true;
+      }
     });
   }
 

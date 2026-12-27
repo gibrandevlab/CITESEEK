@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Afwan Gibran (gibrandevlab) - Licensed under AGPL-3.0
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -159,13 +159,339 @@ async fn sha256_file(path: &Path) -> Result<String, AppError> {
     Ok(hex)
 }
 
+fn token_alpha(token: &str) -> String {
+    token
+        .trim_matches(|ch: char| !ch.is_alphanumeric())
+        .to_lowercase()
+}
+
+fn token_is_number(token: &str) -> bool {
+    let trimmed = token.trim_matches(|ch: char| !ch.is_alphanumeric());
+    !trimmed.is_empty() && trimmed.chars().all(|ch| ch.is_numeric())
+}
+
+fn token_is_year(token: &str) -> bool {
+    let trimmed = token.trim_matches(|ch: char| !ch.is_alphanumeric());
+    trimmed.chars().count() == 4 && trimmed.chars().all(|ch| ch.is_numeric())
+}
+
+fn token_is_dash(token: &str) -> bool {
+    let trimmed = token.trim();
+    !trimmed.is_empty()
+        && trimmed
+            .chars()
+            .all(|ch| matches!(ch, '-' | '\u{2013}' | '\u{2014}'))
+}
+
+fn token_is_month(token: &str) -> bool {
+    matches!(
+        token_alpha(token).as_str(),
+        "jan"
+            | "january"
+            | "feb"
+            | "february"
+            | "mar"
+            | "march"
+            | "apr"
+            | "april"
+            | "may"
+            | "jun"
+            | "june"
+            | "jul"
+            | "july"
+            | "aug"
+            | "august"
+            | "sep"
+            | "sept"
+            | "september"
+            | "oct"
+            | "october"
+            | "nov"
+            | "november"
+            | "dec"
+            | "december"
+    )
+}
+
+fn token_is_link(token: &str) -> bool {
+    let trimmed = token.trim_matches(|ch: char| ch.is_ascii_punctuation());
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("www.")
+        || lower.starts_with("doi.org/")
+    {
+        return true;
+    }
+    let parts = lower
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    if parts.len() < 2 || lower.chars().count() < 5 {
+        return false;
+    }
+    parts
+        .last()
+        .map(|part| {
+            part.len() >= 2
+                && part.chars().all(|ch| ch.is_ascii_alphabetic())
+                && lower
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '/'))
+        })
+        .unwrap_or(false)
+}
+
+fn token_starts_lowercase(token: &str) -> bool {
+    token
+        .trim_matches(|ch: char| !ch.is_alphanumeric())
+        .chars()
+        .next()
+        .map(|ch| ch.is_lowercase())
+        .unwrap_or(false)
+}
+
+fn token_is_header_connector(token: &str) -> bool {
+    matches!(
+        token_alpha(token).as_str(),
+        "a" | "an" | "and" | "for" | "in" | "of" | "on" | "the" | "to"
+    )
+}
+
+fn page_marker_end(tokens: &[&str], start: usize) -> Option<usize> {
+    let first = tokens.get(start)?.trim();
+    if !first.starts_with('|') {
+        return None;
+    }
+    let mut j = start + 1;
+    let rest = first.trim_start_matches('|').trim();
+    if !rest.is_empty() {
+        let rest_alpha = token_alpha(rest);
+        if rest_alpha == "page" {
+            return Some(j);
+        }
+        if rest_alpha != "p" {
+            return None;
+        }
+    } else {
+        if j >= tokens.len() {
+            return None;
+        }
+        let next_alpha = token_alpha(tokens[j]);
+        if next_alpha == "page" {
+            return Some(j + 1);
+        }
+        if next_alpha != "p" {
+            return None;
+        }
+        j += 1;
+    }
+    for expected in ["a", "g", "e"] {
+        if j >= tokens.len() || token_alpha(tokens[j]) != expected {
+            return None;
+        }
+        j += 1;
+    }
+    Some(j)
+}
+
+/// Remove page furniture that survives PDF extraction in flattened chunks:
+/// running headers/footers such as `12 | P a g e`, volume/issue labels, URL
+/// fragments, and ISSN fragments. A page marker near the start of a chunk is
+/// treated as a running header, so everything before it is dropped as well.
+pub fn strip_common_page_furniture(text: &str) -> String {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let mut out: Vec<&str> = Vec::with_capacity(tokens.len());
+    let mut i = 0usize;
+    while i < tokens.len() {
+        if let Some(after_marker) = page_marker_end(&tokens, i) {
+            let early = out.iter().map(|token| token.chars().count() + 1).sum::<usize>() <= 240;
+            if early {
+                out.clear();
+                let scan_end = (after_marker + 32).min(tokens.len());
+                let mut last_link = None;
+                let mut j = after_marker;
+                while j < scan_end {
+                    if token_is_link(tokens[j]) {
+                        last_link = Some(j);
+                        j += 1;
+                        continue;
+                    }
+                    if token_is_dash(tokens[j])
+                        || token_is_number(tokens[j])
+                        || tokens[j].trim() == "|"
+                        || token_alpha(tokens[j]) == "issn"
+                    {
+                        j += 1;
+                        continue;
+                    }
+                    if token_starts_lowercase(tokens[j])
+                        && !token_is_header_connector(tokens[j])
+                    {
+                        break;
+                    }
+                    j += 1;
+                }
+                if let Some(last_link) = last_link {
+                    i = last_link + 1;
+                    continue;
+                }
+            } else if out
+                .last()
+                .map(|token| token_is_number(token))
+                .unwrap_or(false)
+            {
+                out.pop();
+            }
+            i = after_marker;
+            continue;
+        }
+
+        if token_alpha(tokens[i]) == "vol" {
+            let mut j = i + 1;
+            if j < tokens.len() && token_is_number(tokens[j]) {
+                j += 1;
+                if j < tokens.len()
+                    && token_alpha(tokens[j]) == "no"
+                    && j + 1 < tokens.len()
+                    && token_is_number(tokens[j + 1])
+                {
+                    j += 2;
+                }
+                if j < tokens.len() && tokens[j].trim() == "." {
+                    j += 1;
+                }
+                i = j;
+                continue;
+            }
+        }
+
+        if i + 3 < tokens.len()
+            && token_is_month(tokens[i])
+            && token_is_dash(tokens[i + 1])
+            && token_is_month(tokens[i + 2])
+            && token_is_year(tokens[i + 3])
+        {
+            i += 4;
+            continue;
+        }
+
+        if token_alpha(tokens[i]) == "issn" {
+            i += 1;
+            while i < tokens.len()
+                && (token_is_number(tokens[i])
+                    || token_is_dash(tokens[i])
+                    || tokens[i].trim() == "|")
+            {
+                i += 1;
+            }
+            continue;
+        }
+
+        let url_token = tokens[i].trim_matches(|ch: char| ch.is_ascii_punctuation());
+        let lower = url_token.to_ascii_lowercase();
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("www.")
+            || lower.starts_with("doi.org/")
+        {
+            i += 1;
+            continue;
+        }
+
+        out.push(tokens[i]);
+        i += 1;
+    }
+    out.join(" ")
+}
+
+fn looks_like_page_furniture(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    if lower.contains("| p a g e") || lower.contains("| page") {
+        return true;
+    }
+    lower.split_whitespace().any(|token| {
+        let alpha = token_alpha(token);
+        let url_token = token
+            .trim_matches(|ch: char| ch.is_ascii_punctuation())
+            .to_ascii_lowercase();
+        alpha == "vol"
+            || alpha == "issn"
+            || url_token.starts_with("http://")
+            || url_token.starts_with("https://")
+            || url_token.starts_with("www.")
+            || url_token.starts_with("doi.org/")
+    })
+}
+
+fn page_furniture_key(line: &str) -> Option<String> {
+    let normalized = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.chars().count() < 8 {
+        return None;
+    }
+    let lower = normalized.to_lowercase();
+    if !looks_like_page_furniture(&lower) {
+        return Some(lower);
+    }
+    Some(
+        lower
+            .chars()
+            .map(|ch| if ch.is_numeric() { '#' } else { ch })
+            .collect(),
+    )
+}
+
+fn repeated_page_lines(pages: &[PageChunk]) -> HashSet<String> {
+    let non_empty_pages = pages
+        .iter()
+        .filter(|page| !page.markdown.trim().is_empty())
+        .count();
+    if non_empty_pages < 2 {
+        return HashSet::new();
+    }
+    let threshold = ((non_empty_pages + 1) / 2).max(2);
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for page in pages {
+        if page.markdown.trim().is_empty() {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        for line in page.markdown.lines() {
+            if let Some(key) = page_furniture_key(line) {
+                if seen.insert(key.clone()) {
+                    *counts.entry(key).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .filter(|(_, count)| *count >= threshold)
+        .map(|(key, _)| key)
+        .collect()
+}
+
 /// Split each page's Markdown into word-based chunks of about 600 words with a
 /// 75-word overlap. Chunks never span page boundaries and keep their page.
+/// Running headers/footers repeated on at least half of the pages are removed
+/// before words are counted.
 pub fn chunk_pages(pages: &[PageChunk]) -> Vec<ChunkDraft> {
     let mut chunks = Vec::new();
     let mut chunk_index = 0i64;
+    let repeated = repeated_page_lines(pages);
     for page in pages {
-        let words: Vec<&str> = page.markdown.split_whitespace().collect();
+        let body = page
+            .markdown
+            .lines()
+            .filter(|line| {
+                page_furniture_key(line)
+                    .map(|key| !repeated.contains(&key))
+                    .unwrap_or(true)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let body = strip_common_page_furniture(&body);
+        let words: Vec<&str> = body.split_whitespace().collect();
         if words.is_empty() {
             continue;
         }
@@ -761,6 +1087,32 @@ mod tests {
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].page, Some(2));
         assert_eq!(chunks[0].text, "satu dua tiga");
+    }
+
+    #[test]
+    fn repeated_page_furniture_is_removed_before_chunking() {
+        let pages = (1..=4)
+            .map(|page| PageChunk {
+                page,
+                markdown: format!("Jurnal Uji {page} | P a g e\nIsi unik halaman {page}."),
+            })
+            .collect::<Vec<_>>();
+        let chunks = chunk_pages(&pages);
+        assert!(chunks.iter().all(|chunk| !chunk.text.contains("Jurnal Uji")));
+        assert!(chunks
+            .iter()
+            .any(|chunk| chunk.text.contains("Isi unik halaman 1.")));
+    }
+
+    #[test]
+    fn page_furniture_patterns_are_removed_from_chunks() {
+        let text = "Vol. 05 No. 01 . Jan - March 2026 Advance Social Science Archive Journal 1385 | P a g e businesses viewed corruption. See https://doi.org/10.1/x";
+        let cleaned = strip_common_page_furniture(text);
+        assert!(cleaned.starts_with("businesses viewed corruption."));
+        assert!(!cleaned.contains("P a g e"));
+        assert!(!cleaned.contains("Vol."));
+        assert!(!cleaned.contains("Jan - March"));
+        assert!(!cleaned.contains("https://"));
     }
 
     #[test]
