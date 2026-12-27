@@ -202,17 +202,41 @@
       overflow: hidden;
     }
 
+    /* ---------- Parallax hero ---------- */
     .hero-visual-stage {
       position: relative;
       width: 100%;
-      max-width: 1120px;
-      margin-inline: auto;
-      aspect-ratio: 16 / 7.5;
-      min-height: 260px;
-      max-height: 460px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+      height: clamp(300px, 46vw, 640px);
+      max-height: 85vh;
+      overflow: hidden;
+      isolation: isolate;
+    }
+
+    .px-layer {
+      position: absolute;
+      top: 0;
+      left: -3%;
+      width: 106%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center bottom;
+      z-index: 1;
+      pointer-events: none;
+      user-select: none;
+      will-change: transform;
+    }
+
+    /* kertas melayang */
+    .px-float { animation: px-float 7s ease-in-out infinite alternate; }
+
+    @keyframes px-float {
+      from { translate: 0 -6px; }
+      to   { translate: 0 8px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .px-float { animation: none; }
+      html { scroll-behavior: auto; }
     }
 
     .hero-visual-stage::before {
@@ -230,6 +254,7 @@
       content: "";
       position: absolute;
       inset: -1px;
+      z-index: 2;
       background:
         radial-gradient(ellipse 68% 62% at 50% 48%, transparent 38%, var(--bg-page) 96%),
         linear-gradient(180deg, var(--bg-page) 0%, transparent 18%, transparent 68%, var(--bg-page) 100%);
@@ -951,11 +976,6 @@
         display: none;
       }
 
-      .hero-visual-stage {
-        aspect-ratio: 16 / 9;
-        min-height: 200px;
-      }
-
       .hero-content {
         margin-top: -0.5rem;
       }
@@ -1016,7 +1036,13 @@
 
   <main>
     <section class="hero-section" aria-labelledby="judul">
-      <div class="hero-visual-stage" role="img" aria-label="CiteSeek — Citation-Backed Academic Literature Search &amp; RAG Engine"></div>
+      <div class="hero-visual-stage" role="img" aria-label="CiteSeek — Citation-Backed Academic Literature Search &amp; RAG Engine">
+        <img class="px-layer" data-speed="0.45" data-depth="4" src="citeseek/static/assets/parallax/layer-1.png" alt="" onerror="this.remove()">
+        <img class="px-layer" data-speed="0.32" data-depth="8" src="citeseek/static/assets/parallax/layer-2.png" alt="" onerror="this.remove()">
+        <img class="px-layer px-float" data-speed="0.22" data-depth="16" src="citeseek/static/assets/parallax/layer-3.png" alt="" onerror="this.remove()">
+        <img class="px-layer" data-speed="0.12" data-depth="18" src="citeseek/static/assets/parallax/layer-4.png" alt="" onerror="this.remove()">
+        <img class="px-layer" data-speed="0" data-depth="26" src="citeseek/static/assets/parallax/layer-5.png" alt="" onerror="this.remove()">
+      </div>
 
       <div class="hero-content">
         <h1 id="judul">Literatur ilmiah, tanpa kehilangan jejak.</h1>
@@ -1284,6 +1310,39 @@
 
   <script>
     (function () {
+      /* ---------- Parallax ---------- */
+      const stage = document.querySelector(".hero-visual-stage");
+      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+      const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
+      let mouseX = 0;
+      let ticking = false;
+
+      function renderParallax() {
+        ticking = false;
+        const still = reduceMotion.matches;
+        const y = Math.min(Math.max(window.scrollY, 0), stage.offsetTop + stage.offsetHeight);
+        stage.querySelectorAll(".px-layer").forEach(function (layer) {
+          const moveX = still ? 0 : mouseX * Number(layer.dataset.depth);
+          const moveY = still ? 0 : y * Number(layer.dataset.speed);
+          layer.style.transform = "translate3d(" + moveX + "px," + moveY + "px,0)";
+        });
+      }
+
+      function requestParallax() {
+        if (ticking) return;
+        ticking = true;
+        requestAnimationFrame(renderParallax);
+      }
+
+      window.addEventListener("scroll", requestParallax, { passive: true });
+      window.addEventListener("resize", requestParallax);
+      window.addEventListener("pointermove", function (event) {
+        if (!finePointer.matches) return;
+        mouseX = 0.5 - event.clientX / window.innerWidth;
+        requestParallax();
+      }, { passive: true });
+      requestParallax();
+
       /* ---------- Modal unduhan ---------- */
       const modal = document.getElementById("dl-modal");
       const closeBtn = document.getElementById("dl-close");
