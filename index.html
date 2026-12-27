@@ -219,19 +219,22 @@
       isolation: isolate;
     }
 
-    .hero-visual-stage h1 {
+    /* Tulisan raksasa di antara gunung */
+    .px-word {
       position: absolute;
-      z-index: 3;
-      top: 18%;
+      z-index: 1;
+      top: 56%;
       left: 0;
       right: 0;
-      margin: 0 auto;
-      max-width: 14ch;
-      padding-inline: 1rem;
-      font-size: clamp(2.4rem, 6vw, 4.6rem);
-      font-weight: 600;
-      letter-spacing: -0.035em;
-      line-height: 1.1;
+      text-align: center;
+      font-size: clamp(3.5rem, 19vw, 17rem);
+      font-weight: 800;
+      letter-spacing: -0.05em;
+      line-height: 1;
+      color: #eef2ff;
+      text-shadow: 0 0 60px rgba(129, 140, 248, 0.55);
+      pointer-events: none;
+      will-change: transform;
     }
 
     .px-layer {
@@ -291,6 +294,7 @@
     }
 
     .hero-content {
+      padding-top: 3rem;
       position: relative;
       z-index: 2;
       margin-top: clamp(-1.75rem, -3vw, -0.75rem);
@@ -1071,12 +1075,13 @@
         <img class="px-layer" data-zoom="0.25" data-move="0.1" data-depth="8" src="citeseek/static/assets/parallax/layer-2.png" alt="" onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%201600%20900%27%20width%3D%271600%27%20height%3D%27900%27%3E%3Cpath%20d%3D%27M0%20620L250%20380L470%20570L760%20330L1040%20590L1320%20400L1600%20600V900H0Z%27%20fill%3D%27%23312e81%27/%3E%3C/svg%3E'">
         <img class="px-layer px-float" data-zoom="0.15" data-move="-0.45" data-depth="16" src="citeseek/static/assets/parallax/layer-3.png" alt="" onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%201600%20900%27%20width%3D%271600%27%20height%3D%27900%27%3E%3Cg%20transform%3D%27translate%28420%20250%29%20rotate%28-18%29%27%3E%3Crect%20width%3D%2780%27%20height%3D%27104%27%20rx%3D%276%27%20fill%3D%27%23e0e7ff%27/%3E%3Cpath%20d%3D%27M14%2024h52M14%2044h52M14%2064h34%27%20stroke%3D%27%236366f1%27%20stroke-width%3D%276%27/%3E%3C/g%3E%3Cg%20transform%3D%27translate%28640%20150%29%20rotate%2812%29%27%3E%3Crect%20width%3D%2780%27%20height%3D%27104%27%20rx%3D%276%27%20fill%3D%27%23e0e7ff%27/%3E%3Cpath%20d%3D%27M14%2024h52M14%2044h52M14%2064h34%27%20stroke%3D%27%236366f1%27%20stroke-width%3D%276%27/%3E%3C/g%3E%3Cg%20transform%3D%27translate%28930%20230%29%20rotate%28-8%29%27%3E%3Crect%20width%3D%2780%27%20height%3D%27104%27%20rx%3D%276%27%20fill%3D%27%23e0e7ff%27/%3E%3Cpath%20d%3D%27M14%2024h52M14%2044h52M14%2064h34%27%20stroke%3D%27%236366f1%27%20stroke-width%3D%276%27/%3E%3C/g%3E%3Cg%20transform%3D%27translate%281130%20330%29%20rotate%2822%29%27%3E%3Crect%20width%3D%2780%27%20height%3D%27104%27%20rx%3D%276%27%20fill%3D%27%23e0e7ff%27/%3E%3Cpath%20d%3D%27M14%2024h52M14%2044h52M14%2064h34%27%20stroke%3D%27%236366f1%27%20stroke-width%3D%276%27/%3E%3C/g%3E%3C/svg%3E'">
         <img class="px-layer" data-zoom="0.55" data-move="0.06" data-depth="18" src="citeseek/static/assets/parallax/layer-4.png" alt="" onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%201600%20900%27%20width%3D%271600%27%20height%3D%27900%27%3E%3Cpath%20d%3D%27M0%20700Q300%20560%20620%20680T1150%20640T1600%20680V900H0Z%27%20fill%3D%27%231e1b4b%27/%3E%3Crect%20x%3D%271000%27%20y%3D%27560%27%20width%3D%27130%27%20height%3D%27100%27%20fill%3D%27%231e1b4b%27/%3E%3Cpath%20d%3D%27M1000%20560a65%2065%200%200%201%20130%200z%27%20fill%3D%27%231e1b4b%27/%3E%3Cpath%20d%3D%27M1022%20590h20v30h-20zM1086%20590h20v30h-20z%27%20fill%3D%27%23fbbf24%27/%3E%3C/svg%3E'">
+        <div class="px-word" aria-hidden="true">CiteSeek</div>
         <img class="px-layer" data-zoom="1.3" data-move="0.1" data-depth="26" src="citeseek/static/assets/parallax/layer-5.png" alt="" onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%201600%20900%27%20width%3D%271600%27%20height%3D%27900%27%3E%3Cpath%20d%3D%27M0%20660Q200%20690%20420%20810T800%20850T1200%20800T1600%20650V900H0Z%27%20fill%3D%27%23080b12%27/%3E%3C/svg%3E'">
-        <h1 id="judul">Literatur ilmiah, tanpa kehilangan jejak.</h1>
       </div>
       </div>
 
       <div class="hero-content">
+        <h1 id="judul">Literatur ilmiah, tanpa kehilangan jejak.</h1>
         <p class="hero-subtitle">
           Cari, baca, dan tanyai jutaan paper dalam satu aplikasi desktop. Setiap jawaban tertaut langsung ke nomor halaman sumber.
         </p>
@@ -1349,7 +1354,7 @@
       let ticking = false;
 
       const scene = document.querySelector(".px-scene");
-      const title = stage.querySelector("h1");
+      const word = stage.querySelector(".px-word");
 
       function renderParallax() {
         ticking = false;
@@ -1362,8 +1367,9 @@
           const size = 1 + p * Number(layer.dataset.zoom);
           layer.style.transform = "translate3d(" + x + "px," + y + "px,0) scale(" + size + ")";
         });
-        title.style.transform = "translateY(" + (-p * 90) + "px)";
-        title.style.opacity = String(1 - Math.max(p - 0.55, 0) * 2.2);
+        /* CiteSeek muncul naik dari balik bukit */
+        const rise = Math.min(p / 0.7, 1);
+        word.style.transform = "translate3d(0," + (-rise * 0.28 * stage.offsetHeight) + "px,0)";
       }
 
       function requestParallax() {
