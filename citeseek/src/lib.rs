@@ -225,6 +225,8 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/source-limits", get(source_settings::source_limits))
         .route("/api/source-logs", get(source_settings::export_logs))
+        .route("/api/sources/jurnal-bsi/status", get(api::jurnal_bsi_status))
+        .route("/api/sources/jurnal-bsi/sync", post(api::jurnal_bsi_sync))
         .route("/api/search", post(api::start_search))
         .route("/api/search/stream", post(api::start_search_stream))
         .route("/api/jobs/{id}", get(api::get_job))

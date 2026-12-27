@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "citeseek"
-version = "2.0.0"
+version = "2.0.3"
 dependencies = [
  "anyhow",
  "async-trait",

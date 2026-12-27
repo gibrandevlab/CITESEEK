@@ -42,6 +42,80 @@ use crate::models::Paper;
 use crate::search::{SearchEvent, SearchRequest};
 use crate::sessions;
 
+static JURNAL_BSI_SYNC_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[derive(Debug, Deserialize, Default)]
+pub struct JurnalBsiSyncRequest {
+    #[serde(default)]
+    pub full: bool,
+}
+
+pub async fn jurnal_bsi_status(State(state): State<AppState>) -> Result<Json<serde_json::Value>, AppError> {
+    let base_url = crate::oai_pmh::JURNAL_BSI_OAI_URL;
+    let total_stored = crate::oai_pmh::count_local_records(&state.db, base_url).await?;
+    let sync_state = crate::oai_pmh::get_sync_state(&state.db, base_url).await?;
+    let running = JURNAL_BSI_SYNC_RUNNING.load(std::sync::atomic::Ordering::SeqCst);
+    Ok(Json(serde_json::json!({
+        "base_url": base_url,
+        "total_stored": total_stored,
+        "last_sync_utc": sync_state.last_sync_utc,
+        "last_record_count": sync_state.last_record_count,
+        "running": running,
+    })))
+}
+
+pub async fn jurnal_bsi_sync(
+    State(state): State<AppState>,
+    body: Option<Json<JurnalBsiSyncRequest>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let full = body.map(|b| b.full).unwrap_or(false);
+    if JURNAL_BSI_SYNC_RUNNING
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .is_err()
+    {
+        return Ok(Json(serde_json::json!({
+            "started": false,
+            "running": true,
+            "message": "Sinkronisasi UBSI e-Journal sedang berjalan."
+        })));
+    }
+    let db = state.db.clone();
+    tokio::spawn(async move {
+        let client = reqwest::Client::new();
+        let ua = crate::source_http::user_agent("");
+        let result = crate::oai_pmh::sync_endpoint(
+            &db,
+            &client,
+            crate::oai_pmh::JURNAL_BSI_OAI_URL,
+            None,
+            !full,
+            &ua,
+        )
+        .await;
+        match result {
+            Ok((upserted, deleted, total)) => {
+                tracing::info!(upserted, deleted, total, "sync OAI-PMH UBSI e-Journal selesai");
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "sync OAI-PMH UBSI e-Journal gagal");
+            }
+        }
+        JURNAL_BSI_SYNC_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+    Ok(Json(serde_json::json!({
+        "started": true,
+        "running": true,
+        "mode": if full { "full" } else { "incremental" },
+        "message": "Sinkronisasi UBSI e-Journal dimulai di latar belakang."
+    })))
+}
+
 pub async fn start_search(
     State(state): State<AppState>,
     Json(request): Json<SearchRequest>,

@@ -971,15 +971,33 @@ section { margin-top: 1.25rem; }
         link.target = "_blank";
         link.rel = "noopener noreferrer";
         links.appendChild(link);
-      } else {
-        const openUrl = safeHttpUrl(paper.url);
-        if (openUrl) {
-          const link = el("a", "Buka Tautan");
-          link.href = openUrl;
-          link.target = "_blank";
-          link.rel = "noopener noreferrer";
-          links.appendChild(link);
-        }
+        links.appendChild(document.createTextNode(" "));
+      }
+      const sourceLabels = {
+        openalex: "OpenAlex",
+        crossref: "Crossref",
+        semantic_scholar: "Semantic Scholar",
+        arxiv: "arXiv",
+        pubmed: "PubMed",
+        europe_pmc: "Europe PMC",
+        doaj: "DOAJ",
+        jurnal_bsi: "UBSI e-Journal",
+        upload: "Unggahan",
+      };
+      const sourceName = sourceLabels[paper.source] || paper.source || "Sumber";
+      const originUrl =
+        safeHttpUrl(paper.url) ||
+        (paper.doi ? "https://doi.org/" + encodeURI(paper.doi) : null) ||
+        pdfUrl;
+      if (originUrl) {
+        const originLink = el("a", sourceName + " ↗", "source-origin-btn");
+        originLink.href = originUrl;
+        originLink.target = "_blank";
+        originLink.rel = "noopener noreferrer";
+        originLink.title = "Buka asal data di " + sourceName;
+        originLink.style.cssText =
+          "display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border:1px solid var(--border);border-radius:999px;font-size:12px;text-decoration:none;";
+        links.appendChild(originLink);
       }
       card.appendChild(links);
       if (paper.id) {

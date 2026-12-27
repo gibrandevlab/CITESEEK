@@ -718,7 +718,7 @@ dialog.modal::backdrop {
             <input id="source-s2-interval" type="number" min="100" max="1000" placeholder="default 1000">
           </label>
         </div>
-        <div class="group-row" style="display:flex; flex-wrap:wrap; gap:12px 18px;">
+        <div class="group-row src-checks">
           <label><input type="checkbox" id="source-enabled-openalex"> OpenAlex</label>
           <label><input type="checkbox" id="source-enabled-crossref"> Crossref</label>
           <label><input type="checkbox" id="source-enabled-semantic_scholar"> Semantic Scholar</label>
@@ -726,20 +726,34 @@ dialog.modal::backdrop {
           <label><input type="checkbox" id="source-enabled-pubmed"> PubMed</label>
           <label><input type="checkbox" id="source-enabled-europe_pmc"> Europe PMC</label>
           <label><input type="checkbox" id="source-enabled-doaj"> DOAJ</label>
+          <label><input type="checkbox" id="source-enabled-jurnal_bsi" checked disabled> UBSI e-Journal (OAI-PMH)</label>
           <label><input type="checkbox" id="source-verbose"> Log verbose (DEBUG/INFO)</label>
         </div>
-        <div class="group-row" style="flex-wrap:wrap; gap:8px;">
-          <button type="button" id="save-source-settings" class="btn-primary">Simpan Pengaturan Sumber</button>
-          <button type="button" class="btn-secondary" data-test-source="openalex">Tes koneksi OpenAlex</button>
-          <button type="button" class="btn-secondary" data-test-source="crossref">Tes koneksi Crossref</button>
-          <button type="button" class="btn-secondary" data-test-source="semantic_scholar">Tes koneksi Semantic Scholar</button>
-          <button type="button" class="btn-secondary" data-test-source="arxiv">Tes koneksi arXiv</button>
-          <button type="button" class="btn-secondary" data-test-source="pubmed">Tes koneksi PubMed</button>
-          <button type="button" class="btn-secondary" data-test-source="europe_pmc">Tes koneksi Europe PMC</button>
-          <button type="button" class="btn-secondary" data-test-source="doaj">Tes koneksi DOAJ</button>
+        <div class="group-row src-block">
+          <div class="row-title">Tes koneksi</div>
+          <div class="btn-grid">
+            <button type="button" class="btn-secondary" data-test-source="openalex">OpenAlex</button>
+            <button type="button" class="btn-secondary" data-test-source="crossref">Crossref</button>
+            <button type="button" class="btn-secondary" data-test-source="semantic_scholar">Semantic Scholar</button>
+            <button type="button" class="btn-secondary" data-test-source="arxiv">arXiv</button>
+            <button type="button" class="btn-secondary" data-test-source="pubmed">PubMed</button>
+            <button type="button" class="btn-secondary" data-test-source="europe_pmc">Europe PMC</button>
+            <button type="button" class="btn-secondary" data-test-source="doaj">DOAJ</button>
+          </div>
         </div>
+        <div class="group-row src-block">
+          <div class="row-title">UBSI e-Journal</div>
+          <div class="btn-grid">
+            <button type="button" class="btn-secondary" id="btn-sync-jurnal-bsi">Sync terbaru</button>
+            <button type="button" class="btn-secondary" id="btn-sync-jurnal-bsi-full">Sync penuh</button>
+          </div>
+        </div>
+        <div class="group-row src-save">
+          <button type="button" id="save-source-settings" class="btn-primary">Simpan Pengaturan Sumber</button>
+        </div>
+        <div id="jurnal-bsi-sync-status" class="muted" style="font-size:12px;padding:0 18px 8px;"></div>
         <div class="group-row" style="flex-wrap:wrap; gap:8px;">
-          <button type="button" id="copy-source-logs" class="btn-secondary">Salin log (sudah diredaksi)</button>
+          <button type="button" id="copy-source-logs" class="btn-secondary">Salin log</button>
           <button type="button" id="export-source-logs" class="btn-secondary">Ekspor log ke file</button>
         </div>
         <p id="source-settings-status" class="muted" role="status" style="width:100%;"></p>
@@ -1741,7 +1755,7 @@ dialog.modal::backdrop {
 
     // ---- Pengaturan sumber metadata & log ----
     const sourceField = (id) => document.getElementById(id);
-    const sourceSourceSlugs = ["openalex", "crossref", "semantic_scholar", "arxiv", "pubmed", "europe_pmc", "doaj"];
+    const sourceSourceSlugs = ["openalex", "crossref", "semantic_scholar", "arxiv", "pubmed", "europe_pmc", "doaj", "jurnal_bsi"];
     const sourceStatusEl = document.getElementById("source-settings-status");
     const sourceTestEl = document.getElementById("source-test-results");
 
@@ -1838,6 +1852,45 @@ dialog.modal::backdrop {
     document.getElementById("export-source-logs").addEventListener("click", () => {
       window.location.href = "/api/source-logs";
     });
+
+    const bsiStatusEl = document.getElementById("jurnal-bsi-sync-status");
+    let bsiPollTimer = null;
+    async function refreshBsiStatus() {
+      if (!bsiStatusEl) return;
+      try {
+        const res = await fetch("/api/sources/jurnal-bsi/status");
+        if (!res.ok) return;
+        const data = await res.json();
+        const last = data.last_sync_utc ? data.last_sync_utc : "belum pernah";
+        bsiStatusEl.textContent = data.running
+          ? `UBSI e-Journal: sedang sinkronisasi... (${data.total_stored} artikel tersimpan)`
+          : `UBSI e-Journal: ${data.total_stored} artikel tersimpan · Sync terakhir: ${last}`;
+        if (data.running && !bsiPollTimer) {
+          bsiPollTimer = setInterval(refreshBsiStatus, 3000);
+        } else if (!data.running && bsiPollTimer) {
+          clearInterval(bsiPollTimer);
+          bsiPollTimer = null;
+        }
+      } catch (_) {}
+    }
+    async function triggerBsiSync(full) {
+      if (bsiStatusEl) bsiStatusEl.textContent = "Memulai sinkronisasi UBSI e-Journal...";
+      try {
+        await fetch("/api/sources/jurnal-bsi/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ full: Boolean(full) }),
+        });
+        refreshBsiStatus();
+      } catch (err) {
+        if (bsiStatusEl) bsiStatusEl.textContent = "Gagal memulai sync: " + err.message;
+      }
+    }
+    const btnBsi = document.getElementById("btn-sync-jurnal-bsi");
+    const btnBsiFull = document.getElementById("btn-sync-jurnal-bsi-full");
+    if (btnBsi) btnBsi.addEventListener("click", () => triggerBsiSync(false));
+    if (btnBsiFull) btnBsiFull.addEventListener("click", () => triggerBsiSync(true));
+    refreshBsiStatus();
 
     loadSourceSettings();
     loadRole(activeRole).catch(err => { errorEl.textContent = err.message; });
