@@ -199,17 +199,39 @@
       text-align: center;
       padding-top: 4.5rem;
       padding-bottom: clamp(4rem, 8vh, 6rem);
-      overflow: hidden;
+      overflow: clip;
     }
 
     /* ---------- Parallax hero ---------- */
-    .hero-visual-stage {
-      position: relative;
+    /* Panjang scroll parallax: makin besar height, makin panjang */
+    .px-scene {
       width: 100%;
-      height: clamp(300px, 46vw, 640px);
-      max-height: 85vh;
+      height: 300vh;
+    }
+
+    .hero-visual-stage {
+      position: sticky;
+      top: 0;
+      width: 100%;
+      height: 100vh;
+      height: 100svh;
       overflow: hidden;
       isolation: isolate;
+    }
+
+    .hero-visual-stage h1 {
+      position: absolute;
+      z-index: 3;
+      top: 18%;
+      left: 0;
+      right: 0;
+      margin: 0 auto;
+      max-width: 14ch;
+      padding-inline: 1rem;
+      font-size: clamp(2.4rem, 6vw, 4.6rem);
+      font-weight: 600;
+      letter-spacing: -0.035em;
+      line-height: 1.1;
     }
 
     .px-layer {
@@ -223,7 +245,13 @@
       z-index: 1;
       pointer-events: none;
       user-select: none;
+      transform-origin: center bottom;
       will-change: transform;
+    }
+
+    /* HP posisi tegak: gambar lebih pendek supaya samping tidak banyak terpotong */
+    @media (orientation: portrait) {
+      .px-layer:not(:first-of-type) { top: auto; bottom: 0; height: 58%; }
     }
 
     /* kertas melayang */
@@ -236,6 +264,7 @@
 
     @media (prefers-reduced-motion: reduce) {
       .px-float { animation: none; }
+      .px-scene { height: auto; }
       html { scroll-behavior: auto; }
     }
 
@@ -1036,16 +1065,18 @@
 
   <main>
     <section class="hero-section" aria-labelledby="judul">
-      <div class="hero-visual-stage" role="img" aria-label="CiteSeek — Citation-Backed Academic Literature Search &amp; RAG Engine">
-        <img class="px-layer" data-speed="0.45" data-depth="4" src="citeseek/static/assets/parallax/layer-1.png" alt="" onerror="this.remove()">
-        <img class="px-layer" data-speed="0.32" data-depth="8" src="citeseek/static/assets/parallax/layer-2.png" alt="" onerror="this.remove()">
-        <img class="px-layer px-float" data-speed="0.22" data-depth="16" src="citeseek/static/assets/parallax/layer-3.png" alt="" onerror="this.remove()">
-        <img class="px-layer" data-speed="0.12" data-depth="18" src="citeseek/static/assets/parallax/layer-4.png" alt="" onerror="this.remove()">
-        <img class="px-layer" data-speed="0" data-depth="26" src="citeseek/static/assets/parallax/layer-5.png" alt="" onerror="this.remove()">
+      <div class="px-scene">
+      <div class="hero-visual-stage">
+        <img class="px-layer" data-zoom="0.1" data-move="0.0" data-depth="4" src="citeseek/static/assets/parallax/layer-1.png" alt="" onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%201600%20900%27%20width%3D%271600%27%20height%3D%27900%27%3E%3Crect%20width%3D%271600%27%20height%3D%27900%27%20fill%3D%27%230d1230%27/%3E%3Cellipse%20cx%3D%27800%27%20cy%3D%27430%27%20rx%3D%27600%27%20ry%3D%27260%27%20fill%3D%27%233730a3%27%20opacity%3D%27.45%27/%3E%3Ccircle%20cx%3D%27373%27%20cy%3D%27211%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27746%27%20cy%3D%27422%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271119%27%20cy%3D%27633%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271492%27%20cy%3D%27194%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27265%27%20cy%3D%27405%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27638%27%20cy%3D%27616%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271011%27%20cy%3D%27177%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271384%27%20cy%3D%27388%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27157%27%20cy%3D%27599%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27530%27%20cy%3D%27160%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27903%27%20cy%3D%27371%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271276%27%20cy%3D%27582%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%2749%27%20cy%3D%27143%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27422%27%20cy%3D%27354%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27795%27%20cy%3D%27565%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271168%27%20cy%3D%27126%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271541%27%20cy%3D%27337%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27314%27%20cy%3D%27548%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27687%27%20cy%3D%27109%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271060%27%20cy%3D%27320%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271433%27%20cy%3D%27531%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27206%27%20cy%3D%2792%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27579%27%20cy%3D%27303%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27952%27%20cy%3D%27514%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271325%27%20cy%3D%2775%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%2798%27%20cy%3D%27286%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27471%27%20cy%3D%27497%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27844%27%20cy%3D%2758%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271217%27%20cy%3D%27269%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271590%27%20cy%3D%27480%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27363%27%20cy%3D%2741%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27736%27%20cy%3D%27252%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271109%27%20cy%3D%27463%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271482%27%20cy%3D%2724%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27255%27%20cy%3D%27235%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27628%27%20cy%3D%27446%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271001%27%20cy%3D%277%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271374%27%20cy%3D%27218%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27147%27%20cy%3D%27429%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27520%27%20cy%3D%27640%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27893%27%20cy%3D%27201%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271266%27%20cy%3D%27412%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%2739%27%20cy%3D%27623%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27412%27%20cy%3D%27184%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27785%27%20cy%3D%27395%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271158%27%20cy%3D%27606%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271531%27%20cy%3D%27167%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27304%27%20cy%3D%27378%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27677%27%20cy%3D%27589%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271050%27%20cy%3D%27150%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271423%27%20cy%3D%27361%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27196%27%20cy%3D%27572%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27569%27%20cy%3D%27133%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27942%27%20cy%3D%27344%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271315%27%20cy%3D%27555%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%2788%27%20cy%3D%27116%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27461%27%20cy%3D%27327%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27834%27%20cy%3D%27538%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271207%27%20cy%3D%2799%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271580%27%20cy%3D%27310%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27353%27%20cy%3D%27521%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27726%27%20cy%3D%2782%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271099%27%20cy%3D%27293%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271472%27%20cy%3D%27504%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27245%27%20cy%3D%2765%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27618%27%20cy%3D%27276%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27991%27%20cy%3D%27487%27%20r%3D%272%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%271364%27%20cy%3D%2748%27%20r%3D%273%27%20fill%3D%27%23c7d2fe%27/%3E%3Ccircle%20cx%3D%27137%27%20cy%3D%27259%27%20r%3D%271%27%20fill%3D%27%23c7d2fe%27/%3E%3C/svg%3E'">
+        <img class="px-layer" data-zoom="0.25" data-move="0.1" data-depth="8" src="citeseek/static/assets/parallax/layer-2.png" alt="" onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%201600%20900%27%20width%3D%271600%27%20height%3D%27900%27%3E%3Cpath%20d%3D%27M0%20620L250%20380L470%20570L760%20330L1040%20590L1320%20400L1600%20600V900H0Z%27%20fill%3D%27%23312e81%27/%3E%3C/svg%3E'">
+        <img class="px-layer px-float" data-zoom="0.15" data-move="-0.45" data-depth="16" src="citeseek/static/assets/parallax/layer-3.png" alt="" onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%201600%20900%27%20width%3D%271600%27%20height%3D%27900%27%3E%3Cg%20transform%3D%27translate%28420%20250%29%20rotate%28-18%29%27%3E%3Crect%20width%3D%2780%27%20height%3D%27104%27%20rx%3D%276%27%20fill%3D%27%23e0e7ff%27/%3E%3Cpath%20d%3D%27M14%2024h52M14%2044h52M14%2064h34%27%20stroke%3D%27%236366f1%27%20stroke-width%3D%276%27/%3E%3C/g%3E%3Cg%20transform%3D%27translate%28640%20150%29%20rotate%2812%29%27%3E%3Crect%20width%3D%2780%27%20height%3D%27104%27%20rx%3D%276%27%20fill%3D%27%23e0e7ff%27/%3E%3Cpath%20d%3D%27M14%2024h52M14%2044h52M14%2064h34%27%20stroke%3D%27%236366f1%27%20stroke-width%3D%276%27/%3E%3C/g%3E%3Cg%20transform%3D%27translate%28930%20230%29%20rotate%28-8%29%27%3E%3Crect%20width%3D%2780%27%20height%3D%27104%27%20rx%3D%276%27%20fill%3D%27%23e0e7ff%27/%3E%3Cpath%20d%3D%27M14%2024h52M14%2044h52M14%2064h34%27%20stroke%3D%27%236366f1%27%20stroke-width%3D%276%27/%3E%3C/g%3E%3Cg%20transform%3D%27translate%281130%20330%29%20rotate%2822%29%27%3E%3Crect%20width%3D%2780%27%20height%3D%27104%27%20rx%3D%276%27%20fill%3D%27%23e0e7ff%27/%3E%3Cpath%20d%3D%27M14%2024h52M14%2044h52M14%2064h34%27%20stroke%3D%27%236366f1%27%20stroke-width%3D%276%27/%3E%3C/g%3E%3C/svg%3E'">
+        <img class="px-layer" data-zoom="0.55" data-move="0.06" data-depth="18" src="citeseek/static/assets/parallax/layer-4.png" alt="" onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%201600%20900%27%20width%3D%271600%27%20height%3D%27900%27%3E%3Cpath%20d%3D%27M0%20700Q300%20560%20620%20680T1150%20640T1600%20680V900H0Z%27%20fill%3D%27%231e1b4b%27/%3E%3Crect%20x%3D%271000%27%20y%3D%27560%27%20width%3D%27130%27%20height%3D%27100%27%20fill%3D%27%231e1b4b%27/%3E%3Cpath%20d%3D%27M1000%20560a65%2065%200%200%201%20130%200z%27%20fill%3D%27%231e1b4b%27/%3E%3Cpath%20d%3D%27M1022%20590h20v30h-20zM1086%20590h20v30h-20z%27%20fill%3D%27%23fbbf24%27/%3E%3C/svg%3E'">
+        <img class="px-layer" data-zoom="1.3" data-move="0.1" data-depth="26" src="citeseek/static/assets/parallax/layer-5.png" alt="" onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%201600%20900%27%20width%3D%271600%27%20height%3D%27900%27%3E%3Cpath%20d%3D%27M0%20660Q200%20690%20420%20810T800%20850T1200%20800T1600%20650V900H0Z%27%20fill%3D%27%23080b12%27/%3E%3C/svg%3E'">
+        <h1 id="judul">Literatur ilmiah, tanpa kehilangan jejak.</h1>
+      </div>
       </div>
 
       <div class="hero-content">
-        <h1 id="judul">Literatur ilmiah, tanpa kehilangan jejak.</h1>
         <p class="hero-subtitle">
           Cari, baca, dan tanyai jutaan paper dalam satu aplikasi desktop. Setiap jawaban tertaut langsung ke nomor halaman sumber.
         </p>
@@ -1317,15 +1348,22 @@
       let mouseX = 0;
       let ticking = false;
 
+      const scene = document.querySelector(".px-scene");
+      const title = stage.querySelector("h1");
+
       function renderParallax() {
         ticking = false;
         const still = reduceMotion.matches;
-        const y = Math.min(Math.max(window.scrollY, 0), stage.offsetTop + stage.offsetHeight);
+        const range = scene.offsetHeight - stage.offsetHeight;
+        const p = still || range <= 0 ? 0 : Math.min(Math.max(-scene.getBoundingClientRect().top / range, 0), 1);
         stage.querySelectorAll(".px-layer").forEach(function (layer) {
-          const moveX = still ? 0 : mouseX * Number(layer.dataset.depth);
-          const moveY = still ? 0 : y * Number(layer.dataset.speed);
-          layer.style.transform = "translate3d(" + moveX + "px," + moveY + "px,0)";
+          const x = still ? 0 : mouseX * Number(layer.dataset.depth);
+          const y = p * Number(layer.dataset.move) * stage.offsetHeight;
+          const size = 1 + p * Number(layer.dataset.zoom);
+          layer.style.transform = "translate3d(" + x + "px," + y + "px,0) scale(" + size + ")";
         });
+        title.style.transform = "translateY(" + (-p * 90) + "px)";
+        title.style.opacity = String(1 - Math.max(p - 0.55, 0) * 2.2);
       }
 
       function requestParallax() {
