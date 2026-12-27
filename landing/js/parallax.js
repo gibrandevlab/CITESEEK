@@ -23,6 +23,16 @@
 
     const rise = Math.min(p / 0.7, 1);
     word.style.transform = "translate3d(0," + (-rise * 0.14 * stage.offsetHeight) + "px,0)";
+
+    /* Crossfade halus saat keluar dari hero parallax menuju body */
+    if (still) {
+      stage.style.opacity = "1";
+    } else {
+      const fadeStart = 0.72;
+      const t = Math.min(Math.max((p - fadeStart) / (1 - fadeStart), 0), 1);
+      const eased = t * t * (3 - 2 * t);
+      stage.style.opacity = String(1 - eased * 0.92);
+    }
   }
 
   function requestParallax() {

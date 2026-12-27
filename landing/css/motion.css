@@ -1,0 +1,70 @@
+/* Premium ease-out reveal & micro-interaction curves */
+:root {
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.reveal {
+  opacity: 0;
+  transform: translate3d(0, 26px, 0) scale(0.985);
+  transition:
+    opacity 0.85s var(--ease-out-expo),
+    transform 0.95s var(--ease-out-expo);
+  transition-delay: var(--reveal-delay, 0ms);
+  will-change: opacity, transform;
+}
+
+.reveal.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+/* Tactile hover lift on buttons */
+.pill-btn {
+  transition:
+    background-color 0.28s var(--ease-out-quint),
+    transform 0.38s var(--ease-out-expo),
+    box-shadow 0.38s var(--ease-out-expo),
+    border-color 0.28s var(--ease-out-quint);
+}
+
+.pill-btn:hover {
+  transform: translate3d(0, -2px, 0);
+}
+
+.pill-solid:hover {
+  box-shadow: 0 10px 28px -8px rgba(255, 255, 255, 0.28);
+}
+
+.pill-ghost:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 8px 24px -10px rgba(0, 0, 0, 0.65);
+}
+
+.pill-btn:active {
+  transform: translate3d(0, 0, 0) scale(0.97);
+}
+
+/* Soft hover on cards & nav links */
+.clean-item,
+.step-item {
+  transition: transform 0.45s var(--ease-out-expo), opacity 0.85s var(--ease-out-expo);
+}
+
+.clean-item.is-visible:hover,
+.step-item.is-visible:hover {
+  transform: translate3d(0, -3px, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+  .pill-btn:hover,
+  .clean-item.is-visible:hover,
+  .step-item.is-visible:hover {
+    transform: none;
+  }
+}
