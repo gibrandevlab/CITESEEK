@@ -19,11 +19,12 @@ opsional, dan endpoint LLM/embedding kompatibel OpenAI.
 
 ## Fitur Utama
 
-- **Pencarian 7 sumber, hasil bertahap.** OpenAlex, Crossref, Semantic Scholar,
-  arXiv, PubMed, Europe PMC, dan DOAJ dipanggil paralel. Kartu hasil muncul
-  begitu tiap sumber selesai; peringkat final baru disusun setelah penghitungan
-  kemiripan selesai. Setiap kartu menampilkan badge **kemiripan %** dan badge
-  bahasa (EN/ID), dan hasil bisa difilter **Semua / EN / ID**.
+- **Pencarian 8 sumber, hasil bertahap.** OpenAlex, Crossref, Semantic Scholar,
+  arXiv, PubMed, Europe PMC, dan DOAJ dipanggil paralel; UBSI e-Journal dicari
+  dari indeks lokal hasil sinkronisasi OAI-PMH. Kartu hasil muncul begitu tiap
+  sumber selesai; peringkat final baru disusun setelah penghitungan kemiripan
+  selesai. Setiap kartu menampilkan badge **kemiripan %** dan badge bahasa
+  (EN/ID), dan hasil bisa difilter **Semua / EN / ID**.
 - **Pencarian lintas bahasa (EN + ID).** Pertanyaan diperluas menjadi varian
   bahasa Indonesia dan Inggris dalam satu panggilan LLM (`expand_queries`),
   lalu dikirim ke sumber yang sesuai. Bila LLM belum diatur atau gagal,
@@ -403,10 +404,11 @@ releases/v<versi>/
 ## Sumber paper
 
 Pencarian menggabungkan hasil dari OpenAlex, Crossref, Semantic Scholar,
-arXiv, PubMed, Europe PMC, dan DOAJ, lalu melakukan deduplikasi, filter, dan
-rerank. Kegagalan satu sumber dilaporkan sebagai peringatan; pencarian gagal
-hanya bila semua sumber gagal. Bila satu sumber terkena masalah, sumber lain
-tetap berjalan dan hasil yang sehat tetap ditampilkan (partial results).
+arXiv, PubMed, Europe PMC, DOAJ, dan UBSI e-Journal (indeks lokal OAI-PMH),
+lalu melakukan deduplikasi, filter, dan rerank. Kegagalan satu sumber
+dilaporkan sebagai peringatan; pencarian gagal hanya bila semua sumber gagal.
+Bila satu sumber terkena masalah, sumber lain tetap berjalan dan hasil yang
+sehat tetap ditampilkan (partial results).
 
 Semua batas ada di satu berkas konfigurasi, `citeseek/src/source_config.rs`.
 Default konservatif (di bawah batas resmi):
@@ -475,7 +477,7 @@ flowchart LR
   UI[Tauri 2 WebView / Browser: /, /chat, /koleksi, /riwayat] --> A[axum API + static/PDF.js]
   A --> J[(SQLite embedded: jobs)]
   J --> B[Perluasan query EN + ID<br/>fallback: query asli]
-  B --> S[Search paralel: OpenAlex/Crossref/S2/arXiv/PubMed/Europe PMC/DOAJ]
+  B --> S[Search paralel: OpenAlex/Crossref/S2/arXiv/PubMed/Europe PMC/DOAJ<br/>+ UBSI e-Journal (indeks lokal OAI-PMH)]
   S --> D[Dedupe, filter, rerank embedding abstrak<br/>badge kemiripan + bahasa]
   D --> I[Ingestion: unduh PDF / abstrak]
   I --> W[(Workspace: collections/koleksi/*.pdf<br/>path relatif di SQLite)]
