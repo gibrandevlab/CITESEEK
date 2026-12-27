@@ -13,6 +13,7 @@ pub mod config;
 mod crossref;
 mod db;
 mod doaj;
+pub mod oai_pmh;
 mod embedding_provider;
 mod embeddings;
 mod errors;

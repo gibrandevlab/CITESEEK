@@ -230,13 +230,33 @@ impl OpenAlexClient {
     }
 
     pub async fn search(&self, query: &str, per_page: usize) -> Result<Vec<Paper>, AppError> {
+        self.search_with_category(query, per_page, None).await
+    }
+
+    pub async fn search_with_category(
+        &self,
+        query: &str,
+        per_page: usize,
+        category: Option<&str>,
+    ) -> Result<Vec<Paper>, AppError> {
         let api_key = self.current_key();
         if !api_key.is_empty() && self.runtime.is_some() {
             self.check_rate_limit(&api_key).await;
         }
+        let filter = match category.map(str::trim).filter(|s| !s.is_empty()) {
+            Some("article") => "type:article",
+            Some("preprint") => "type:preprint",
+            Some("book") => "type:book",
+            Some("book-chapter") => "type:book-chapter",
+            Some("proceedings-article") => "type:proceedings-article",
+            Some("dissertation") => "type:dissertation",
+            Some("report") => "type:report",
+            Some("dataset") => "type:dataset",
+            _ => OPENALEX_FILTER,
+        };
         let mut params: Vec<(&str, String)> = vec![
             ("search", query.to_string()),
-            ("filter", OPENALEX_FILTER.to_string()),
+            ("filter", filter.to_string()),
             ("per-page", per_page.min(OPENALEX_PER_PAGE_MAX).to_string()),
             ("select", OPENALEX_SELECT.to_string()),
         ];

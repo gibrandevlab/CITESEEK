@@ -188,6 +188,24 @@ impl EuropePmcClient {
         Ok(papers)
     }
 
+    pub async fn search_with_category(
+        &self,
+        query: &str,
+        page_size: usize,
+        category: Option<&str>,
+    ) -> Result<Vec<Paper>, AppError> {
+        let filtered = match category.map(str::trim).filter(|s| !s.is_empty()) {
+            Some("article") => format!("({query}) AND (SRC:MED OR SRC:PMC)"),
+            Some("preprint") => format!("({query}) AND SRC:PPR"),
+            Some("book") | Some("book-chapter") => format!("({query}) AND SRC:NBK"),
+            Some("dissertation") => format!("({query}) AND PUB_TYPE:\"thesis\""),
+            Some("proceedings-article") => format!("({query}) AND PUB_TYPE:\"conference\""),
+            _ => query.to_string(),
+        };
+        let (papers, _) = self.search_page(&filtered, page_size, None).await?;
+        Ok(papers)
+    }
+
     /// One page of `/search`. Pass the previous `nextCursorMark` for deep
     /// paging (plain page numbers stop at a few thousand results).
     pub async fn search_page(

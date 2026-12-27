@@ -19,6 +19,7 @@ pub fn source_display_name(source: Source) -> &'static str {
         Source::PubMed => "PubMed",
         Source::EuropePmc => "Europe PMC",
         Source::Doaj => "DOAJ",
+        Source::JurnalBsi => "UBSI e-Journal",
         Source::Upload => "Unggahan",
     }
 }
@@ -214,6 +215,7 @@ pub fn limiter_config(
         (Source::Doaj, _) => {
             LimiterConfig::new(DOAJ_MIN_INTERVAL, DOAJ_MAX_IN_FLIGHT, DOAJ_BURST, None)
         }
+        (Source::JurnalBsi, _) => LimiterConfig::new(Duration::from_millis(500), 1, 1, None),
         (Source::Upload, _) => LimiterConfig::new(Duration::from_secs(1), 1, 1, None),
     }
 }

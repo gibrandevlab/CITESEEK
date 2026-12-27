@@ -289,10 +289,30 @@ impl CrossrefClient {
     }
 
     pub async fn search(&self, query: &str, rows: usize) -> Result<Vec<Paper>, AppError> {
+        self.search_with_category(query, rows, None).await
+    }
+
+    pub async fn search_with_category(
+        &self,
+        query: &str,
+        rows: usize,
+        category: Option<&str>,
+    ) -> Result<Vec<Paper>, AppError> {
         let email = self.current_email();
+        let filter = match category.map(str::trim).filter(|s| !s.is_empty()) {
+            Some("article") => "type:journal-article",
+            Some("preprint") => "type:posted-content",
+            Some("book") => "type:book",
+            Some("book-chapter") => "type:book-chapter",
+            Some("proceedings-article") => "type:proceedings-article",
+            Some("dissertation") => "type:dissertation",
+            Some("report") => "type:report",
+            Some("dataset") => "type:dataset",
+            _ => "type:journal-article",
+        };
         let mut params: Vec<(&str, String)> = vec![
             ("query", query.to_string()),
-            ("filter", "type:journal-article".to_string()),
+            ("filter", filter.to_string()),
             ("rows", rows.to_string()),
             ("select", CROSSREF_SELECT.to_string()),
         ];

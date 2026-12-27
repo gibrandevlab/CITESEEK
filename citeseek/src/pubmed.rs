@@ -273,11 +273,28 @@ impl PubMedClient {
     }
 
     pub async fn search(&self, query: &str, retmax: usize) -> Result<Vec<Paper>, AppError> {
+        self.search_with_category(query, retmax, None).await
+    }
+
+    pub async fn search_with_category(
+        &self,
+        query: &str,
+        retmax: usize,
+        category: Option<&str>,
+    ) -> Result<Vec<Paper>, AppError> {
         let api_key = self.current_key();
         let email = self.current_email();
+        let term = match category.map(str::trim).filter(|s| !s.is_empty()) {
+            Some("article") => format!("({query}) AND journal article[pt]"),
+            Some("preprint") => format!("({query}) AND preprint[pt]"),
+            Some("book") | Some("book-chapter") => {
+                format!("({query}) AND books and documents[filter]")
+            }
+            _ => query.to_string(),
+        };
         let mut esearch_params = vec![
             ("db", "pubmed".to_string()),
-            ("term", query.to_string()),
+            ("term", term),
             ("retmode", "json".to_string()),
             ("retmax", retmax.to_string()),
             ("tool", "CiteSeek".to_string()),

@@ -199,12 +199,33 @@ impl SemanticScholarClient {
     }
 
     pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<Paper>, AppError> {
+        self.search_with_category(query, limit, None).await
+    }
+
+    pub async fn search_with_category(
+        &self,
+        query: &str,
+        limit: usize,
+        category: Option<&str>,
+    ) -> Result<Vec<Paper>, AppError> {
         let url = format!("{}/graph/v1/paper/search", self.base_url);
-        let params = [
+        let mut params = vec![
             ("query", query.to_string()),
             ("limit", limit.to_string()),
             ("fields", FIELDS.to_string()),
         ];
+        let pub_type = match category.map(str::trim).filter(|s| !s.is_empty()) {
+            Some("article") => Some("JournalArticle"),
+            Some("preprint") => Some("Preprint"),
+            Some("book") => Some("Book"),
+            Some("book-chapter") => Some("BookSection"),
+            Some("proceedings-article") => Some("Conference"),
+            Some("dissertation") => Some("Dissertation"),
+            _ => None,
+        };
+        if let Some(pt) = pub_type {
+            params.push(("publicationTypes", pt.to_string()));
+        }
         let api_key = self.current_key();
         let response = send_with_retry(
             &self.rate_limiter,

@@ -32,6 +32,7 @@ const SEARCH_SOURCES: &[Source] = &[
     Source::PubMed,
     Source::EuropePmc,
     Source::Doaj,
+    Source::JurnalBsi,
 ];
 
 fn source_supports_category(source: Source, category: Option<&str>) -> bool {
@@ -47,6 +48,7 @@ fn source_supports_category(source: Source, category: Option<&str>) -> bool {
                 | Source::PubMed
                 | Source::EuropePmc
                 | Source::Doaj
+                | Source::JurnalBsi
         ),
         "preprint" => matches!(
             source,
@@ -86,6 +88,7 @@ fn source_label(source: Source) -> &'static str {
         Source::PubMed => "PubMed",
         Source::EuropePmc => "Europe PMC",
         Source::Doaj => "DOAJ",
+        Source::JurnalBsi => "UBSI e-Journal",
         Source::Upload => "Unggahan",
     }
 }
@@ -175,15 +178,31 @@ async fn search_source(
     state: &AppState,
     source: Source,
     query: &str,
+    category: Option<&str>,
 ) -> Result<Vec<Paper>, AppError> {
     match source {
-        Source::OpenAlex => state.openalex.search(query, 10).await,
-        Source::Crossref => state.crossref.search(query, 10).await,
-        Source::SemanticScholar => state.semantic_scholar.search(query, 10).await,
+        Source::OpenAlex => state.openalex.search_with_category(query, 10, category).await,
+        Source::Crossref => state.crossref.search_with_category(query, 10, category).await,
+        Source::SemanticScholar => {
+            state
+                .semantic_scholar
+                .search_with_category(query, 10, category)
+                .await
+        }
         Source::Arxiv => state.arxiv.search(query, 10).await,
-        Source::PubMed => state.pubmed.search(query, 10).await,
-        Source::EuropePmc => state.europe_pmc.search(query, 10).await,
+        Source::PubMed => state.pubmed.search_with_category(query, 10, category).await,
+        Source::EuropePmc => state.europe_pmc.search_with_category(query, 10, category).await,
         Source::Doaj => state.doaj.search(query, 10).await,
+        Source::JurnalBsi => {
+            crate::oai_pmh::search_local_records(
+                &state.db,
+                crate::oai_pmh::JURNAL_BSI_OAI_URL,
+                query,
+                Source::JurnalBsi,
+                15,
+            )
+            .await
+        }
         Source::Upload => Ok(Vec::new()),
     }
 }
@@ -194,6 +213,7 @@ async fn search_source_cached(
     state: &AppState,
     source: Source,
     query: &str,
+    category: Option<&str>,
     use_cache: bool,
 ) -> Result<Vec<Paper>, AppError> {
     if crate::source_http::is_cancelled() {
@@ -219,7 +239,7 @@ async fn search_source_cached(
     {
         return Ok(papers);
     }
-    let papers = search_source(state, source, query).await?;
+    let papers = search_source(state, source, query, category).await?;
     if use_cache {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -668,7 +688,7 @@ async fn run_search_inner(
                     cancelled = true;
                     break;
                 }
-                match search_source_cached(state, source, &query, use_cache).await {
+                match search_source_cached(state, source, &query, category, use_cache).await {
                     Ok(mut found) => papers.append(&mut found),
                     Err(err) => {
                         if matches!(

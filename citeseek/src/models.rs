@@ -15,6 +15,7 @@ pub enum Source {
     PubMed,
     EuropePmc,
     Doaj,
+    JurnalBsi,
     Upload,
 }
 
@@ -28,6 +29,7 @@ impl Source {
             Source::PubMed => "pubmed",
             Source::EuropePmc => "europe_pmc",
             Source::Doaj => "doaj",
+            Source::JurnalBsi => "jurnal_bsi",
             Source::Upload => "upload",
         }
     }
@@ -41,6 +43,7 @@ impl Source {
             "pubmed" => Some(Source::PubMed),
             "europe_pmc" => Some(Source::EuropePmc),
             "doaj" => Some(Source::Doaj),
+            "jurnal_bsi" => Some(Source::JurnalBsi),
             "upload" => Some(Source::Upload),
             _ => None,
         }

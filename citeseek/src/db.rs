@@ -333,6 +333,8 @@ mod tests {
                 "embeddings",
                 "history",
                 "jobs",
+                "oai_records",
+                "oai_sync_state",
                 "papers",
                 "source_cache",
             ]

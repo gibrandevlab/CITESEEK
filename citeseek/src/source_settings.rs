@@ -110,6 +110,7 @@ impl SourceSettings {
             Source::PubMed => self.pubmed_enabled,
             Source::EuropePmc => self.europe_pmc_enabled,
             Source::Doaj => self.doaj_enabled,
+            Source::JurnalBsi => true,
             Source::Upload => true,
         }
     }
@@ -123,6 +124,7 @@ impl SourceSettings {
             Source::PubMed => self.pubmed_enabled = value,
             Source::EuropePmc => self.europe_pmc_enabled = value,
             Source::Doaj => self.doaj_enabled = value,
+            Source::JurnalBsi => {}
             Source::Upload => {}
         }
     }
@@ -457,6 +459,7 @@ async fn probe_source(
             );
             client.get(url)
         }
+        Source::JurnalBsi => return Err("gunakan sinkronisasi OAI-PMH untuk UBSI e-Journal".to_string()),
         Source::Upload => return Err("sumber unggahan tidak dapat diuji".to_string()),
     };
     let response = request.send().await.map_err(|err| err.to_string())?;
