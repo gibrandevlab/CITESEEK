@@ -7,6 +7,8 @@ const ICON_SIZES: [u32; 4] = [16, 32, 48, 256];
 
 fn find_logo() -> PathBuf {
     let candidates = [
+        PathBuf::from("static/assets/logo.webp"),
+        PathBuf::from("assets/logo.webp"),
         PathBuf::from("static/assets/logo.png"),
         PathBuf::from("assets/logo.png"),
     ];
@@ -16,7 +18,7 @@ fn find_logo() -> PathBuf {
         .cloned()
         .unwrap_or_else(|| {
             panic!(
-                "logo.png tidak ditemukan; periksa salah satu dari: {}",
+                "logo CiteSeek tidak ditemukan; periksa salah satu dari: {}",
                 candidates
                     .iter()
                     .map(|path| path.display().to_string())
@@ -103,7 +105,7 @@ fn build_ico(logo_path: &PathBuf) -> Vec<u8> {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=static/assets/banner.png");
+    println!("cargo:rerun-if-changed=static/assets/banner.webp");
     println!("cargo:rustc-env=CITESEEK_ENGINE_SIGNATURE={ENGINE_SIGNATURE}");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {

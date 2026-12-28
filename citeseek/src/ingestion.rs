@@ -751,8 +751,9 @@ impl PdfConverter {
 }
 
 fn extract_pdf_pages(pdf_path: &Path) -> Result<Vec<PageChunk>, AppError> {
-    let document = lopdf::Document::load(pdf_path)
+    let mut document = lopdf::Document::load(pdf_path)
         .map_err(|err| AppError::InvalidResponse(format!("PDF tidak dapat dibaca: {err}")))?;
+    repair_tounicode_cmaps(&mut document);
     document
         .get_pages()
         .keys()
@@ -770,6 +771,57 @@ fn extract_pdf_pages(pdf_path: &Path) -> Result<Vec<PageChunk>, AppError> {
             })
         })
         .collect()
+}
+
+/// Some PDF generators emit the invalid operator name `difineresource` instead
+/// of `defineresource` in the trailer of their ToUnicode CMaps. `lopdf`'s CMap
+/// parser is strict, so the font encoding fails and the whole page becomes
+/// unreadable. Normalize that typo in every ToUnicode stream before extracting.
+fn repair_tounicode_cmaps(document: &mut lopdf::Document) {
+    let stream_ids: Vec<lopdf::ObjectId> = document
+        .objects
+        .iter()
+        .filter_map(|(id, object)| {
+            let dict = object.as_dict().ok()?;
+            match dict.get(b"ToUnicode").ok()? {
+                lopdf::Object::Reference(target) => Some(*target),
+                // Defensive: a direct stream cannot normally appear here, but
+                // handle it if a malformed document embeds one.
+                lopdf::Object::Stream(_) => Some(*id),
+                _ => None,
+            }
+        })
+        .collect();
+    for id in stream_ids {
+        let Ok(lopdf::Object::Stream(stream)) = document.get_object_mut(id) else {
+            continue;
+        };
+        let Ok(mut content) = stream.get_plain_content() else {
+            continue;
+        };
+        if replace_bytes_in_place(&mut content, b"difineresource", b"defineresource") {
+            stream.set_plain_content(content);
+        }
+    }
+}
+
+fn replace_bytes_in_place(data: &mut [u8], from: &[u8], to: &[u8]) -> bool {
+    debug_assert_eq!(from.len(), to.len());
+    if from.is_empty() || from.len() != to.len() || data.len() < from.len() {
+        return false;
+    }
+    let mut changed = false;
+    let mut index = 0;
+    while index + from.len() <= data.len() {
+        if &data[index..index + from.len()] == from {
+            data[index..index + to.len()].copy_from_slice(to);
+            changed = true;
+            index += from.len();
+        } else {
+            index += 1;
+        }
+    }
+    changed
 }
 
 fn ensure_not_scanned(pages: &[PageChunk]) -> Result<(), AppError> {
@@ -1123,6 +1175,111 @@ mod tests {
         assert_eq!(
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn bytes_are_replaced_in_place() {
+        let mut data = b"a difineresource b difineresource".to_vec();
+        assert!(replace_bytes_in_place(
+            &mut data,
+            b"difineresource",
+            b"defineresource"
+        ));
+        assert_eq!(data, b"a defineresource b defineresource");
+        assert!(!replace_bytes_in_place(
+            &mut data,
+            b"difineresource",
+            b"defineresource"
+        ));
+    }
+
+    #[test]
+    fn pdf_pages_with_typo_in_tounicode_cmap_are_still_extracted() {
+        use lopdf::content::{Content, Operation};
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let cmap = b"/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo <</Registry (Adobe) /Ordering (Identity) /Supplement 0>> def
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+4 beginbfchar
+<48> <0048>
+<65> <0065>
+<6C> <006C>
+<6F> <006F>
+endbfchar
+endcmap
+CMapName currentdict /CMap difineresource pop
+end
+end
+"
+        .to_vec();
+
+        let mut document = Document::with_version("1.5");
+        let pages_id = document.new_object_id();
+        let cmap_id = document.add_object(Stream::new(dictionary! {}, cmap));
+        let font_id = document.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Courier",
+            "ToUnicode" => Object::Reference(cmap_id),
+        });
+        let resources_id = document.add_object(dictionary! {
+            "Font" => dictionary! {
+                "F1" => font_id,
+            },
+        });
+        let content = Content {
+            operations: vec![
+                Operation::new("BT", vec![]),
+                Operation::new("Tf", vec!["F1".into(), 12.into()]),
+                Operation::new("Td", vec![10.into(), 10.into()]),
+                Operation::new("Tj", vec![Object::string_literal("Hello")]),
+                Operation::new("ET", vec![]),
+            ],
+        };
+        let content_id = document.add_object(Stream::new(
+            dictionary! {},
+            content.encode().unwrap(),
+        ));
+        let page_id = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => resources_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        });
+        document.objects.insert(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+            }
+            .into(),
+        );
+        let catalog_id = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog_id);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cmap-typo.pdf");
+        document.save(&path).unwrap();
+
+        let pages = extract_pdf_pages(&path).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert!(
+            pages[0].markdown.contains("Hello"),
+            "teks hasil ekstraksi: {:?}",
+            pages[0].markdown
         );
     }
 

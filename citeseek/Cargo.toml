@@ -52,7 +52,7 @@ schemars = "1.2.3"
 rmcp = { version = "3.16.0", features = ["transport-io"] }
 
 [build-dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 winres = "0.1"
 
 [dev-dependencies]
