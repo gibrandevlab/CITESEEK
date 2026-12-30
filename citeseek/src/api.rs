@@ -134,6 +134,24 @@ pub async fn start_relation(
     Ok(Json(crate::capabilities::relation::RelationStart::run(&ctx, request).await?))
 }
 
+pub async fn save_relation_bundle(
+    State(state): State<AppState>,
+    Json(request): Json<crate::relation::bundle::SaveBundleRequest>,
+) -> Result<Json<crate::relation::bundle::SaveBundleResponse>, AppError> {
+    Ok(Json(
+        crate::relation::bundle::save_bundle(&state, request).await?,
+    ))
+}
+
+pub async fn get_collection_relation_bundle(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Option<crate::relation::bundle::RelationBundle>>, AppError> {
+    Ok(Json(
+        crate::relation::bundle::get_bundle_for_collection(&state.db, &id).await?,
+    ))
+}
+
 /// Progressive search over Server-Sent Events. The SSE stream is POSTed to
 /// because the question/filters are a JSON body. Events are emitted as
 /// `event: <name>` + `data: <json>`; the final event carries the session id.

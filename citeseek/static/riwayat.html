@@ -644,6 +644,14 @@ details.sources-fold summary:hover { color: var(--text); }
       button.disabled = true;
       rerunSection.scrollIntoView({ behavior: "smooth", block: "nearest" });
       try {
+        if (entry.kind === "relation") {
+          const parts = String(entry.question || "").split("&").map((s) => s.trim());
+          const params = new URLSearchParams();
+          if (parts[0]) params.set("x", parts[0]);
+          if (parts[1]) params.set("y", parts[1]);
+          window.location.href = `/hubungan?${params.toString()}`;
+          return;
+        }
         let payload;
         let endpoint;
         if (entry.kind === "chat") {

@@ -72,6 +72,24 @@ const STOPWORDS_AND_HUBS: &[&str] = &[
     "bahwa", "tersebut", "melalui", "berbasis", "hasil", "metode", "penelitian", "analisis",
     "sistem", "data", "studi", "pengaruh", "penerapan", "penggunaan", "perancangan", "pengembangan",
     "evaluasi", "kesimpulan", "tujuan", "abstrak", "jurnal", "faktor", "tingkat", "proses",
+    // Indonesian generic verbs, adjectives & boilerplate hubs
+    "menggunakan", "meningkatkan", "mampu", "membuat", "memberikan", "melakukan", "mendapatkan",
+    "menghasilkan", "membantu", "memiliki", "menjadi", "membutuhkan", "menunjukkan", "menyebabkan",
+    "diketahui", "digunakan", "dilakukan", "diberikan", "dihasilkan", "ditemukan", "diharapkan",
+    "bertujuan", "mempermudah", "mengurangi", "mempengaruhi", "menentukan", "mengetahui",
+    "mengelola", "menganalisis", "merancang", "membangun", "berdasarkan", "merupakan",
+    "berbeda", "lainnya", "seperti", "setiap", "semua", "bisa", "belum", "sudah", "telah",
+    "masih", "sangat", "cukup", "kurang", "tinggi", "rendah", "baik", "baru", "utama", "penting",
+    "khusus", "umum", "beberapa", "banyak", "sedikit", "berbagai", "terkait", "sesuai",
+    "upaya", "kegiatan", "bidang", "masalah", "solusi", "kondisi", "keadaan", "jumlah", "nilai",
+    "cara", "tahap", "bagian", "bentuk", "jenis", "salah", "satu", "tiga", "hanya", "bahkan",
+    "yaitu", "yakni", "maupun", "supaya", "agar", "sebelum", "sesudah", "setelah", "selama",
+    "tanpa", "melainkan", "walaupun", "meskipun", "apabila", "ketika", "saat", "waktu", "tahun",
+    "bulan", "hari", "kota", "desa", "negara", "masyarakat", "orang", "sampel", "variabel",
+    "indikator", "responden", "kuesioner", "wawancara", "observasi", "pengukuran", "pengujian",
+    "validasi", "implementasi", "efektivitas", "efisiensi", "kualitas", "kinerja", "kebutuhan",
+    "kendala", "peluang", "potensi", "manfaat", "dampak", "peran", "fungsi", "konsep", "teori",
+    "model", "kerangka", "pendekatan", "strategi", "teknik", "program", "paling", "dalam",
 ];
 
 /// Compact paper reference embedded inside a `BridgeEdge`.
@@ -83,8 +101,12 @@ pub struct PaperSummary {
     pub year: Option<i32>,
     pub journal: Option<String>,
     pub doi: Option<String>,
+    #[serde(default)]
+    pub pdf_url: Option<String>,
     pub url: Option<String>,
     pub source: String,
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 impl From<&Paper> for PaperSummary {
@@ -96,8 +118,10 @@ impl From<&Paper> for PaperSummary {
             year: paper.year,
             journal: paper.journal.clone(),
             doi: paper.doi.clone(),
+            pdf_url: paper.pdf_url.clone(),
             url: paper.url.clone(),
             source: paper.source.as_str().to_string(),
+            language: paper.language.clone(),
         }
     }
 }
@@ -130,15 +154,25 @@ pub struct BridgePath {
     pub status_label: String,
 }
 
+/// Apply honest hop-count penalty so direct evidence (1.0) > 1-hop (0.85) > 2-hop (0.65).
+fn hop_penalty(hop_count: u8) -> f32 {
+    match hop_count {
+        1 => 0.85,
+        2 => 0.65,
+        _ => 0.5,
+    }
+}
+
 impl BridgePath {
     pub fn new(hop_count: u8, edges: Vec<BridgeEdge>, score: f32) -> Option<Self> {
         if hop_count == 0 || hop_count > MAX_HOP_COUNT || edges.is_empty() {
             return None;
         }
+        let adjusted = (score.clamp(0.0, 1.0) * hop_penalty(hop_count)).clamp(0.0, 1.0);
         Some(Self {
             hop_count,
             edges,
-            score,
+            score: adjusted,
             status: BRIDGE_STATUS.to_string(),
             status_label: BRIDGE_STATUS_LABEL.to_string(),
         })
@@ -598,6 +632,32 @@ pub async fn discover_bridges(
     }
 
     paths.truncate(MAX_BRIDGE_CANDIDATES);
+
+    // Ensure every paper referenced by a bridge edge exists in SQLite so
+    // "Simpan Rantai ke Koleksi" works immediately without re-fetching.
+    let needed_ids: HashSet<String> = paths
+        .iter()
+        .flat_map(|bp| bp.edges.iter())
+        .filter_map(|e| e.paper.id.clone())
+        .collect();
+    if !needed_ids.is_empty() {
+        let mut to_persist: Vec<Paper> = Vec::new();
+        let mut seen_persist: HashSet<String> = HashSet::new();
+        for p in x_pool.iter().chain(y_pool.iter()) {
+            if let Some(id) = p.id.as_ref()
+                && needed_ids.contains(id)
+                && seen_persist.insert(id.clone())
+            {
+                to_persist.push(p.clone());
+            }
+        }
+        if !to_persist.is_empty()
+            && let Err(err) = store::upsert_papers(&state.db, &to_persist).await
+        {
+            tracing::warn!(error = %err, "gagal menyimpan paper jembatan ke database lokal");
+        }
+    }
+
     // Ensure terms helper stays referenced if needed later.
     let _ = query::DEFAULT_PROVIDER_PROXIMITY;
     Ok(paths)

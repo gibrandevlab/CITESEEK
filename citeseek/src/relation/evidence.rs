@@ -61,9 +61,46 @@ pub struct RelationEvidence {
     pub matched_x: Vec<String>,
     pub matched_y: Vec<String>,
     pub note: Option<String>,
+    /// Lexical concept match score for X (0.0..=1.0).
+    #[serde(default)]
+    pub similarity_x: f32,
+    /// Lexical concept match score for Y (0.0..=1.0).
+    #[serde(default)]
+    pub similarity_y: f32,
+    /// Balanced relevance score (`min` + harmonic blend + proximity bonus, 0.0..=1.0).
+    #[serde(default)]
+    pub relevance_score: f32,
     /// Optional LLM relation classification (None when offline / no-key).
     #[serde(default)]
     pub classification: Option<crate::relation::classify::RelationClassification>,
+}
+
+/// Compute a transparent lexical match score in `0.0..=1.0` for one concept.
+fn concept_lexical_score(title_len: usize, tokens: &[Token], matches: &[TermMatch]) -> f32 {
+    if matches.is_empty() {
+        return 0.0;
+    }
+    let in_title = matches.iter().any(|m| m.byte_start < title_len);
+    let freq_bonus = ((matches.len() as f32).ln_1p() / 2.0).min(0.28);
+    let title_bonus = if in_title { 0.30 } else { 0.0 };
+    let base = if tokens.is_empty() { 0.42 } else { 0.42 };
+    (base + title_bonus + freq_bonus).clamp(0.0, 1.0)
+}
+
+/// Compute a balanced combined score so a paper discussing only X strongly
+/// does not outrank a paper covering both X and Y.
+fn combined_relevance(sim_x: f32, sim_y: f32, token_distance: Option<usize>, same_sentence: bool) -> f32 {
+    if sim_x <= 0.0 || sim_y <= 0.0 {
+        return (sim_x.max(sim_y) * 0.35).clamp(0.0, 1.0);
+    }
+    let harmonic = 2.0 * sim_x * sim_y / (sim_x + sim_y);
+    let min_side = sim_x.min(sim_y);
+    let prox_bonus = match token_distance {
+        Some(d) => (1.0 - (d as f32 / 100.0).min(1.0)) * 0.15,
+        None => 0.0,
+    };
+    let sentence_bonus = if same_sentence { 0.08 } else { 0.0 };
+    (0.6 * harmonic + 0.4 * min_side + prox_bonus + sentence_bonus).clamp(0.0, 1.0)
 }
 
 #[derive(Debug, Clone)]
@@ -284,6 +321,9 @@ pub fn evaluate_paper(
             matched_x: Vec::new(),
             matched_y: Vec::new(),
             note: Some("Metadata cocok tetapi judul/abstrak tidak tersedia untuk diperiksa.".to_string()),
+            similarity_x: 0.0,
+            similarity_y: 0.0,
+            relevance_score: 0.1,
             classification: None,
         });
     }
@@ -291,6 +331,8 @@ pub fn evaluate_paper(
     let tokens = tokenize_with_offsets(&combined);
     let x_matches = find_matches(&tokens, x_terms);
     let y_matches = find_matches(&tokens, y_terms);
+    let sim_x = concept_lexical_score(title.len(), &tokens, &x_matches);
+    let sim_y = concept_lexical_score(title.len(), &tokens, &y_matches);
 
     if x_matches.is_empty() || y_matches.is_empty() {
         // When abstract is missing, the paper may still be a metadata-level match
@@ -308,6 +350,9 @@ pub fn evaluate_paper(
                 matched_x: collect_unique_terms(&x_matches),
                 matched_y: collect_unique_terms(&y_matches),
                 note: Some("Abstrak tidak tersedia dari sumber; co-occurrence belum dapat diverifikasi.".to_string()),
+                similarity_x: sim_x,
+                similarity_y: sim_y,
+                relevance_score: combined_relevance(sim_x, sim_y, None, false),
                 classification: None,
             });
         }
@@ -345,6 +390,7 @@ pub fn evaluate_paper(
         RelationStatus::DisebutBersama
     };
     let (snippet, highlights) = build_snippet(&combined, mx, my);
+    let relevance_score = combined_relevance(sim_x, sim_y, Some(dist), same_sentence);
 
     Some(RelationEvidence {
         status,
@@ -358,6 +404,9 @@ pub fn evaluate_paper(
         matched_x: collect_unique_terms(&x_matches),
         matched_y: collect_unique_terms(&y_matches),
         note: None,
+        similarity_x: sim_x,
+        similarity_y: sim_y,
+        relevance_score,
         classification: None,
     })
 }

@@ -6,6 +6,7 @@
 //! co-occurrence evidence locally using a `±50` token window by default.
 
 pub mod bridge;
+pub mod bundle;
 pub mod classify;
 pub mod evidence;
 pub mod query;
@@ -120,6 +121,8 @@ pub struct RelationCard {
     pub window_tokens: usize,
     pub used_llm: bool,
     #[serde(default)]
+    pub llm_note: Option<String>,
+    #[serde(default)]
     pub bridges: Vec<BridgePath>,
 }
 
@@ -177,6 +180,7 @@ struct ResolvedParams {
     manual_bridge: Option<String>,
     manual_bridge_source: &'static str,
     used_llm: bool,
+    llm_note: Option<String>,
 }
 
 fn clean_aliases_list(raw: &[String], exclude: &str) -> Vec<String> {
@@ -310,6 +314,7 @@ fn merge_autofill(
         manual_bridge,
         manual_bridge_source,
         used_llm,
+        llm_note: None,
     }
 }
 
@@ -334,8 +339,9 @@ async fn resolve_params_with_llm(
     x: &str,
     y: &str,
     request: &RelationRequest,
+    has_llm: bool,
 ) -> ResolvedParams {
-    let base = merge_autofill(x, y, request, None);
+    let mut base = merge_autofill(x, y, request, None);
     let need_ax = base.aliases_x.is_empty();
     let need_ay = base.aliases_y.is_empty();
     let need_sense = base.sense_note.is_none();
@@ -343,7 +349,8 @@ async fn resolve_params_with_llm(
     if !(need_ax || need_ay || need_sense || need_bridge) {
         return base;
     }
-    if !llm_available(state).await {
+    if !has_llm {
+        base.llm_note = Some("LLM belum dikonfigurasi".to_string());
         return base;
     }
     progress(
@@ -359,6 +366,7 @@ async fn resolve_params_with_llm(
         ChatMessage::system(AUTO_FILL_SYSTEM),
         ChatMessage::user(prompt),
     ];
+    let mut llm_note: Option<String> = None;
     let suggestion = match tokio::time::timeout(
         Duration::from_secs(AUTO_FILL_TIMEOUT_SECS),
         state.llm.chat_json_with_repair(&messages),
@@ -368,14 +376,27 @@ async fn resolve_params_with_llm(
         Ok(Ok(val)) => Some(val),
         Ok(Err(err)) => {
             tracing::warn!(error = %err, "auto-fill relation LLM gagal; lanjut dengan input asli");
+            let msg = err.to_string();
+            let short = if msg.to_ascii_lowercase().contains("json") {
+                "output LLM bukan JSON valid".to_string()
+            } else {
+                format!("auto-fill LLM gagal: {}", msg.chars().take(80).collect::<String>())
+            };
+            llm_note = Some(short);
             None
         }
         Err(_) => {
             tracing::warn!("auto-fill relation LLM timeout; lanjut dengan input asli");
+            llm_note = Some(format!("auto-fill LLM timeout (>{AUTO_FILL_TIMEOUT_SECS}d)"));
             None
         }
     };
-    merge_autofill(x, y, request, suggestion.as_ref())
+    let mut merged = merge_autofill(x, y, request, suggestion.as_ref());
+    if !merged.used_llm && llm_note.is_none() && suggestion.is_some() {
+        llm_note = Some("LLM tidak mengembalikan field yang dibutuhkan".to_string());
+    }
+    merged.llm_note = llm_note;
+    merged
 }
 
 /// Run the direct X & Y Relation Finder across all 8 sources, optionally
@@ -392,7 +413,8 @@ pub async fn run_relation(
             "konsep X dan Y tidak boleh kosong".to_string(),
         ));
     }
-    let resolved = resolve_params_with_llm(state, job_id, &x, &y, request).await;
+    let has_llm = llm_available(state).await;
+    let resolved = resolve_params_with_llm(state, job_id, &x, &y, request, has_llm).await;
     let effective_request = RelationRequest {
         aliases_x: resolved.aliases_x.clone(),
         aliases_y: resolved.aliases_y.clone(),
@@ -589,19 +611,31 @@ pub async fn run_relation(
         .filter_map(|paper| evidence::evaluate_paper(paper, &x_terms, &y_terms, window_tokens))
         .collect();
 
-    // Sort: DitemukanLangsung -> DisebutBersama -> CocokBelumDiperiksa, then closest token distance.
-    evidences.sort_by_key(|ev| {
-        let rank = match ev.status {
+    // Sort: DitemukanLangsung -> DisebutBersama -> CocokBelumDiperiksa,
+    // then higher balanced relevance_score, then closest token distance.
+    evidences.sort_by(|a, b| {
+        let rank = |ev: &RelationEvidence| match ev.status {
             RelationStatus::DitemukanLangsung => 0u8,
             RelationStatus::DisebutBersama => 1u8,
             RelationStatus::CocokBelumDiperiksa => 2u8,
             RelationStatus::TidakAdaBukti => 3u8,
         };
-        (rank, ev.token_distance.unwrap_or(usize::MAX))
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| {
+                b.relevance_score
+                    .partial_cmp(&a.relevance_score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| {
+                a.token_distance
+                    .unwrap_or(usize::MAX)
+                    .cmp(&b.token_distance.unwrap_or(usize::MAX))
+            })
     });
 
     // Optional LLM relation classification for top verified candidates.
-    if state.llm.is_likely_configured() {
+    if has_llm {
         let mut classified = 0usize;
         for ev in evidences.iter_mut() {
             if classified >= MAX_LLM_CLASSIFY {
@@ -695,12 +729,34 @@ pub async fn run_relation(
         total_candidates,
         window_tokens,
         used_llm,
+        llm_note: if used_llm { None } else { resolved.llm_note },
         bridges,
     })
 }
 
-/// Run the relation job asynchronously and persist its result/error in `jobs`.
+/// Run the relation job asynchronously, record it in `history` (so it appears
+/// in `/riwayat`), and persist its result/error in `jobs`.
 pub async fn run_relation_job(state: AppState, job_id: String, request: RelationRequest) {
+    let question = format!("{} & {}", request.x.trim(), request.y.trim());
+    let filters_json = serde_json::to_string(&request.filters).ok();
+    let session_id = match crate::sessions::create_session(
+        &state.db,
+        "relation",
+        &question,
+        None,
+        filters_json.as_deref(),
+        Some(&state.config.llm_model),
+        Some(&state.config.embed_model),
+    )
+    .await
+    {
+        Ok(id) => Some(id),
+        Err(err) => {
+            tracing::warn!(job_id, error = %err, "gagal membuat sesi riwayat untuk relation");
+            None
+        }
+    };
+
     match run_relation(&state, Some(&job_id), &request).await {
         Ok(card) => match serde_json::to_string(&card) {
             Ok(result_json) => {
@@ -709,22 +765,53 @@ pub async fn run_relation_job(state: AppState, job_id: String, request: Relation
                 {
                     tracing::error!(job_id, error = %err, "gagal menyimpan hasil job relation");
                 }
+                if let Some(sid) = session_id.as_deref() {
+                    let summary = format!(
+                        "{} — {} kandidat, {} bukti langsung, {} jembatan (jendela ±{} token{}).",
+                        card.overall_status_label,
+                        card.total_candidates,
+                        card.evidences.len(),
+                        card.bridges.len(),
+                        card.window_tokens,
+                        if card.used_llm { ", dengan LLM" } else { ", tanpa LLM" }
+                    );
+                    let paper_ids: Vec<String> = card
+                        .evidences
+                        .iter()
+                        .filter_map(|e| e.paper.id.clone())
+                        .collect();
+                    let paper_ids_json =
+                        serde_json::to_string(&paper_ids).unwrap_or_else(|_| "[]".to_string());
+                    if let Err(err) = sqlx::query(
+                        "UPDATE history SET answer = ?, paper_ids_json = ?, status = 'done', \
+                         results_json = ? WHERE id = ?",
+                    )
+                    .bind(&summary)
+                    .bind(&paper_ids_json)
+                    .bind(&result_json)
+                    .bind(sid)
+                    .execute(&state.db)
+                    .await
+                    {
+                        tracing::warn!(session_id = sid, error = %err, "gagal menyimpan riwayat relation");
+                    }
+                }
             }
             Err(err) => {
-                let _ = store::fail_job(
-                    &state.db,
-                    &job_id,
-                    "gagal",
-                    &format!("gagal serialisasi hasil relation: {err}"),
-                )
-                .await;
+                let msg = format!("gagal serialisasi hasil relation: {err}");
+                let _ = store::fail_job(&state.db, &job_id, "gagal", &msg).await;
+                if let Some(sid) = session_id.as_deref() {
+                    let _ = crate::sessions::fail_session(&state.db, sid, &msg).await;
+                }
             }
         },
         Err(err) => {
-            if let Err(db_err) =
-                store::fail_job(&state.db, &job_id, "gagal", &err.to_string()).await
-            {
+            let msg = err.to_string();
+            if let Err(db_err) = store::fail_job(&state.db, &job_id, "gagal", &msg).await {
                 tracing::error!(job_id, error = %db_err, "gagal menyimpan error job relation");
+            }
+            if let Some(sid) = session_id.as_deref() {
+                let _ = crate::sessions::fail_session(&state.db, sid, &msg).await;
             }
         }
     }

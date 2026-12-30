@@ -206,6 +206,7 @@ pub fn kind_label(kind: &str) -> &'static str {
     match kind {
         "chat" => "Chat",
         "search" => "Pencarian",
+        "relation" => "Hubungan",
         _ => "Lainnya",
     }
 }

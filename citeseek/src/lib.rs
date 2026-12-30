@@ -236,6 +236,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/search", post(api::start_search))
         .route("/api/search/stream", post(api::start_search_stream))
         .route("/api/relation", post(api::start_relation))
+        .route("/api/relation/save-bundle", post(api::save_relation_bundle))
+        .route("/api/collections/{id}/relation-bundle", get(api::get_collection_relation_bundle))
         .route("/api/jobs/{id}", get(api::get_job))
         .route(
             "/api/collections",

@@ -344,7 +344,21 @@ async fn run_chat_inner(
         .map(str::trim)
         .filter(|length| !length.is_empty())
         .unwrap_or(DEFAULT_ANSWER_LENGTH);
-    let result = answer::answer_question(&state.llm, &standalone, answer_length, evidence).await?;
+    let question_for_llm = match crate::relation::bundle::get_bundle_for_collection(
+        &state.db,
+        &request.collection_id,
+    )
+    .await
+    {
+        Ok(Some(bundle)) => format!(
+            "{}\n\nPertanyaan pengguna: {}",
+            crate::relation::bundle::format_bundle_context(&bundle),
+            standalone
+        ),
+        _ => standalone.clone(),
+    };
+    let result =
+        answer::answer_question(&state.llm, &question_for_llm, answer_length, evidence).await?;
     warnings.extend(result.warnings);
     Ok(ChatResponse {
         question: message,
