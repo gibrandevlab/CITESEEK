@@ -1,0 +1,844 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/png" href="/logo.png">
+  <title>Hubungan X &amp; Y — CiteSeek</title>
+  <script>
+    (() => {
+      const saved = localStorage.getItem("citeseek-theme") || "system";
+      const resolved = saved === "system"
+        ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
+        : saved;
+      document.documentElement.dataset.theme = resolved;
+      document.documentElement.dataset.themeMode = saved;
+    })();
+  </script>
+  <style>
+/* CiteSeek shared tokens + chrome.
+   The backend embeds each HTML page with include_str!, so these rules are also
+   inlined into each page. Keep this file and the inline copies in sync. */
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #17181b;
+  --surface: #202226;
+  --surface-hover: #272a30;
+  --line: #34363b;
+  --text: #e8e8e6;
+  --muted: #9a9ca1;
+  --accent: #2a8c92;
+  --accent-hover: #329ea5;
+  --accent-soft: rgba(42, 140, 146, 0.14);
+  --primary-fg: #0c0d0f;
+  --danger: #c96a6a;
+  --warning: #b99a5b;
+  --shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f7f5;
+  --surface: #ffffff;
+  --surface-hover: #f0f0ed;
+  --line: #e2e2dd;
+  --text: #18181b;
+  --muted: #66686e;
+  --accent: #1f7a80;
+  --accent-hover: #186469;
+  --accent-soft: rgba(31, 122, 128, 0.1);
+  --primary-fg: #ffffff;
+  --danger: #c44545;
+  --warning: #9e7b2f;
+  --shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100dvh;
+  padding-left: 84px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Figtree", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2, h3, strong, b, th { font-weight: 600; }
+h1 { margin: 0; font-size: 1.75rem; letter-spacing: -0.015em; }
+h2 { margin: 1.75rem 0 0.75rem; font-size: 1.05rem; }
+p { margin: 0 0 0.75rem; }
+a { color: var(--accent); text-decoration: none; word-break: break-word; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+button, input, select, textarea { font-family: inherit; font-size: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { opacity: 0.55; cursor: default; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.muted { color: var(--muted); font-size: 0.86rem; }
+.row { display: flex; flex-wrap: wrap; gap: 0.5rem 0.85rem; align-items: center; }
+
+/* Left nav rail */
+.rail {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: 84px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 16px 8px;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  z-index: 20;
+}
+.rail-brand { display: grid; place-items: center; margin: 0 0 8px; padding: 5px; }
+.rail-brand img { width: 36px; height: 36px; object-fit: contain; }
+.rail-link {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 4px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: center;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.rail-link svg { display: block; width: 20px; height: 20px; flex-shrink: 0; }
+.rail-link:hover { color: var(--text); background: var(--bg); text-decoration: none; }
+.rail-link.active { color: var(--text); background: var(--bg); }
+.rail-link.active svg { color: var(--accent); }
+.rail-link.active::before {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
+}
+.rail-link:focus-visible { outline-offset: -2px; }
+.rail-theme { margin-top: auto; }
+
+@media (max-width: 699px) {
+  body { padding-left: 0; padding-bottom: 72px; }
+  .page { min-height: calc(100dvh - 72px); }
+  .rail {
+    inset: auto 0 0 0;
+    width: auto;
+    height: 72px;
+    flex-direction: row;
+    align-items: stretch;
+    justify-content: space-between;
+    gap: 2px;
+    padding: 8px 8px;
+    border-right: 0;
+    border-top: 1px solid var(--line);
+  }
+  .rail-brand { flex: 0 0 36px; margin: 0; padding: 2px; }
+  .rail-brand img { width: 28px; height: 28px; }
+  .rail-link { flex: 1; justify-content: center; padding: 6px 2px; font-size: 0.65rem; }
+  .rail-theme { margin-top: 0; }
+  .rail-link.active::before {
+    left: 20%;
+    right: 20%;
+    top: -8px;
+    bottom: auto;
+    width: auto;
+    height: 3px;
+    border-radius: 0 0 2px 2px;
+  }
+}
+
+/* Page shell */
+.page.page-doc {
+  width: min(900px, calc(100% - 48px));
+  min-height: 100dvh;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  padding: 40px 0 64px;
+}
+.page-head { margin-bottom: 1.5rem; }
+.page-head h1 { margin-bottom: 0.3rem; }
+.page-head p { margin: 0; max-width: 68ch; color: var(--muted); font-size: 0.95rem; }
+
+/* Hubungan specific components (aligned to CiteSeek tokens) */
+.rel-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px 14px;
+}
+.rel-field label {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+input[type="text"], input[type="number"] {
+  width: 100%;
+  padding: 9px 11px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+  font-size: 0.9rem;
+}
+input[type="text"]:focus, input[type="number"]:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+.rel-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 22px;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.rel-check label {
+  margin: 0;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+  flex-wrap: wrap;
+}
+.primary {
+  padding: 9px 18px;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  color: var(--primary-fg);
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+.status-line {
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.badge-ditemukan_langsung {
+  background: rgba(46, 159, 99, 0.14);
+  border-color: rgba(46, 159, 99, 0.35);
+  color: #2e9f63;
+}
+.badge-disebut_bersama {
+  background: var(--accent-soft);
+  border-color: rgba(42, 140, 146, 0.35);
+  color: var(--accent);
+}
+.badge-cocok_belum_diperiksa {
+  background: rgba(185, 154, 91, 0.16);
+  border-color: rgba(185, 154, 91, 0.4);
+  color: var(--warning);
+}
+.badge-tidak_ada_bukti {
+  background: var(--bg);
+  border-color: var(--line);
+  color: var(--muted);
+}
+.badge-hipotesis {
+  background: rgba(139, 92, 246, 0.15);
+  border-color: rgba(139, 92, 246, 0.35);
+  color: #a78bfa;
+}
+:root[data-theme="light"] .badge-hipotesis { color: #6d28d9; }
+.badge-llm {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+  font-size: 0.74rem;
+}
+
+.coverage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.cov-item {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 11px;
+  background: var(--bg);
+  font-size: 0.82rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.cov-ok { border-left: 3px solid #2e9f63; }
+.cov-limited { border-left: 3px solid var(--warning); }
+.cov-failed { border-left: 3px solid var(--danger); }
+.cov-disabled { border-left: 3px solid var(--line); opacity: 0.65; }
+
+.ev-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-top: 12px;
+  background: var(--bg);
+}
+.ev-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.ev-meta {
+  font-size: 0.82rem;
+  color: var(--muted);
+  margin: 4px 0 8px;
+}
+.ev-snippet {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 0.92rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+mark.hl-x {
+  background: rgba(250, 204, 21, 0.3);
+  color: var(--text);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+mark.hl-y {
+  background: rgba(56, 189, 248, 0.25);
+  color: var(--text);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+:root[data-theme="light"] mark.hl-x { background: #fde68a; color: #18181b; }
+:root[data-theme="light"] mark.hl-y { background: #bfdbfe; color: #18181b; }
+.note {
+  font-size: 0.82rem;
+  color: var(--muted);
+  margin-top: 6px;
+}
+.bridge-chain {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-weight: 600;
+  margin: 8px 0;
+}
+.bridge-node {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 0.84rem;
+}
+.bridge-node.mid {
+  background: rgba(139, 92, 246, 0.14);
+  border-color: rgba(139, 92, 246, 0.38);
+  color: #c4b5fd;
+}
+:root[data-theme="light"] .bridge-node.mid { color: #5b21b6; }
+.edge-details {
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: var(--surface);
+}
+.edge-details summary {
+  cursor: pointer;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.cls-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(46, 159, 99, 0.1);
+  border: 1px solid rgba(46, 159, 99, 0.3);
+  font-size: 0.84rem;
+}
+.cls-box.negated {
+  background: rgba(201, 106, 106, 0.12);
+  border-color: rgba(201, 106, 106, 0.35);
+}
+.adv-options {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 10px 12px;
+}
+.adv-options summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.86rem;
+  font-weight: 500;
+  list-style-position: inside;
+  user-select: none;
+}
+.adv-options[open] summary {
+  color: var(--text);
+  margin-bottom: 12px;
+}
+.param-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.param-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+.param-chip strong { color: var(--text); font-weight: 500; }
+.param-chip.src-llm { border-color: rgba(42, 140, 146, 0.4); }
+.param-chip.src-manual { border-color: rgba(46, 159, 99, 0.4); }
+.param-src-tag {
+  font-size: 0.68rem;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--accent);
+}
+.param-chip.src-manual .param-src-tag { color: #2e9f63; }
+
+@media (max-width: 699px) {
+  .rel-check { padding-top: 6px; }
+  .rel-card { padding: 14px 16px; }
+}
+  </style>
+  <link rel="stylesheet" href="/static/assets/citeseek-shell.css">
+  <link rel="stylesheet" href="/static/assets/citeseek-ui.css">
+  <script src="/static/assets/citeseek-ui.js" defer></script>
+</head>
+<body>
+  <nav class="rail" aria-label="Navigasi utama">
+    <a href="/" class="rail-brand" aria-label="CiteSeek"><img src="/logo.png" alt="CiteSeek"></a>
+    <a href="/" class="rail-link">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><line x1="16.5" y1="16.5" x2="21" y2="21"></line></svg>
+      <span>Cari</span>
+    </a>
+    <a href="/chat" class="rail-link">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+      <span>Chat</span>
+    </a>
+    <a href="/hubungan" class="rail-link active" aria-current="page">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="12" r="3"></circle><line x1="9" y1="12" x2="15" y2="12"></line></svg>
+      <span>Hubungan</span>
+    </a>
+    <a href="/koleksi" class="rail-link">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+      <span>Koleksi</span>
+    </a>
+    <a href="/riwayat" class="rail-link">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15.5 14"></polyline></svg>
+      <span>Riwayat</span>
+    </a>
+    <a href="/pengaturan-ai" class="rail-link">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.6 2.77-.08-.02a1.7 1.7 0 0 0-1.8.72l-.04.07h-3.2l-.04-.07a1.7 1.7 0 0 0-1.8-.72l-.08.02-1.6-2.77.06-.06A1.7 1.7 0 0 0 10 15l-.07-.04v-3.2L10 11.7a1.7 1.7 0 0 0-.34-1.88L9.6 9.76l1.6-2.77.08.02a1.7 1.7 0 0 0 1.8-.72l.04-.07h3.2l.04.07a1.7 1.7 0 0 0 1.8.72l.08-.02 1.6 2.77-.06.06A1.7 1.7 0 0 0 19.4 11.7l.07.04v3.2z"></path></svg>
+      <span>Pengaturan AI</span>
+    </a>
+    <button type="button" id="theme-toggle" class="rail-link rail-theme" title="Ganti tampilan (Gelap / Terang / Sistem)">
+      <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"></svg>
+      <span id="theme-label">Sistem</span>
+    </button>
+  </nav>
+
+  <main class="page page-doc">
+    <header class="page-head">
+      <h1>Pencari Hubungan X &amp; Y</h1>
+      <p>Cari bukti <em>co-occurrence</em> antara dua konsep di 8 sumber (termasuk UBSI e-Journal / OAI-PMH lokal). Sinonim &amp; konteks otomatis disiapkan bila LLM aktif.</p>
+    </header>
+
+    <form id="rel-form" class="rel-card">
+      <div class="grid-2">
+        <div class="rel-field">
+          <label for="concept-x">Konsep X</label>
+          <input id="concept-x" type="text" placeholder="mis. tempe" required>
+        </div>
+        <div class="rel-field">
+          <label for="concept-y">Konsep Y</label>
+          <input id="concept-y" type="text" placeholder="mis. microbiota" required>
+        </div>
+      </div>
+
+      <details class="adv-options">
+        <summary>Opsi Lanjutan</summary>
+        <div class="grid-2">
+          <div class="rel-field">
+            <label for="aliases-x">Alias X (pisah koma, opsional)</label>
+            <input id="aliases-x" type="text" placeholder="Otomatis via LLM jika kosong">
+          </div>
+          <div class="rel-field">
+            <label for="aliases-y">Alias Y (pisah koma, opsional)</label>
+            <input id="aliases-y" type="text" placeholder="Otomatis via LLM jika kosong">
+          </div>
+          <div class="rel-field">
+            <label for="sense-note">Catatan Konteks / Sense (opsional)</label>
+            <input id="sense-note" type="text" placeholder="Otomatis via LLM jika kosong">
+          </div>
+          <div class="rel-field">
+            <label for="window-tokens">Jendela Token (±N)</label>
+            <input id="window-tokens" type="number" min="1" max="300" value="50">
+          </div>
+          <div class="rel-field">
+            <label for="manual-bridge">Jembatan Manual B (opsional)</label>
+            <input id="manual-bridge" type="text" placeholder="Otomatis jika cari jembatan aktif">
+          </div>
+          <div class="rel-check">
+            <input id="find-bridges" type="checkbox">
+            <label for="find-bridges">Cari jembatan tidak langsung (maks. 2 hop)</label>
+          </div>
+        </div>
+      </details>
+
+      <div class="actions">
+        <button id="submit-btn" type="submit" class="primary">Cari Hubungan</button>
+        <span id="status-line" class="status-line"></span>
+      </div>
+    </form>
+
+    <section id="result-area" hidden></section>
+  </main>
+
+  <script>
+    /* Theme manager */
+    (() => {
+      const modes = ["system", "light", "dark"];
+      const labels = { system: "Sistem", light: "Terang", dark: "Gelap" };
+      const icons = {
+        system: '<rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line>',
+        light: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>',
+        dark: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>'
+      };
+      const mq = window.matchMedia("(prefers-color-scheme: light)");
+      const btn = document.getElementById("theme-toggle");
+      const iconEl = document.getElementById("theme-icon");
+      const labelEl = document.getElementById("theme-label");
+
+      function applyTheme(mode) {
+        const resolved = mode === "system" ? (mq.matches ? "light" : "dark") : mode;
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.dataset.themeMode = mode;
+        localStorage.setItem("citeseek-theme", mode);
+        if (iconEl) iconEl.innerHTML = icons[mode];
+        if (labelEl) labelEl.textContent = labels[mode];
+      }
+
+      applyTheme(localStorage.getItem("citeseek-theme") || "system");
+      mq.addEventListener("change", () => {
+        if ((localStorage.getItem("citeseek-theme") || "system") === "system") applyTheme("system");
+      });
+      if (btn) {
+        btn.addEventListener("click", () => {
+          const current = localStorage.getItem("citeseek-theme") || "system";
+          const next = modes[(modes.indexOf(current) + 1) % modes.length];
+          applyTheme(next);
+        });
+      }
+    })();
+
+    (() => {
+      const form = document.getElementById("rel-form");
+      const submitBtn = document.getElementById("submit-btn");
+      const statusLine = document.getElementById("status-line");
+      const resultArea = document.getElementById("result-area");
+      const encoder = new TextEncoder();
+      const decoder = new TextDecoder();
+
+      function parseAliases(raw) {
+        return raw.split(",").map(s => s.trim()).filter(Boolean);
+      }
+
+      function escapeHtml(text) {
+        return String(text || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function renderHighlightedSnippet(snippet, highlights) {
+        if (!snippet) return "";
+        if (!Array.isArray(highlights) || highlights.length === 0) {
+          return escapeHtml(snippet);
+        }
+        const bytes = encoder.encode(snippet);
+        const sorted = [...highlights].sort((a, b) => a.start - b.start);
+        let cursor = 0;
+        let out = "";
+        for (const h of sorted) {
+          if (h.start < cursor || h.end > bytes.length || h.end <= h.start) continue;
+          out += escapeHtml(decoder.decode(bytes.slice(cursor, h.start)));
+          const cls = h.concept === "x" ? "hl-x" : "hl-y";
+          out += `<mark class="${cls}">${escapeHtml(decoder.decode(bytes.slice(h.start, h.end)))}</mark>`;
+          cursor = h.end;
+        }
+        out += escapeHtml(decoder.decode(bytes.slice(cursor)));
+        return out;
+      }
+
+      function renderCard(card) {
+        const covHtml = (card.coverage || []).map(c => {
+          const cls = `cov-${c.status || "failed"}`;
+          const extra = c.warning ? ` title="${escapeHtml(c.warning)}"` : "";
+          return `<div class="cov-item ${cls}"${extra}>
+            <span>${escapeHtml(c.label)}</span>
+            <strong>${escapeHtml(c.status)} (${c.count})</strong>
+          </div>`;
+        }).join("");
+
+        const evHtml = (card.evidences || []).map(ev => {
+          const p = ev.paper || {};
+          const authors = Array.isArray(p.authors) && p.authors.length ? p.authors.slice(0, 3).join(", ") : "Anonim";
+          const year = p.year || "tanpa tahun";
+          const dist = ev.token_distance != null ? ` · jarak ${ev.token_distance} token` : "";
+          const titleLink = p.url
+            ? `<a href="${escapeHtml(p.url)}" target="_blank" rel="noopener">${escapeHtml(p.title || "(tanpa judul)")}</a>`
+            : escapeHtml(p.title || "(tanpa judul)");
+          const snippetHtml = ev.snippet
+            ? `<div class="ev-snippet">${renderHighlightedSnippet(ev.snippet, ev.highlights)}</div>`
+            : "";
+          const noteHtml = ev.note ? `<div class="note">${escapeHtml(ev.note)}</div>` : "";
+          let clsHtml = "";
+          if (ev.classification) {
+            const c = ev.classification;
+            const negText = c.negated ? " · dinegasikan" : "";
+            const idsText = Array.isArray(c.sentence_ids) && c.sentence_ids.length
+              ? ` · kalimat [${c.sentence_ids.join(", ")}]`
+              : "";
+            clsHtml = `<div class="cls-box${c.negated ? " negated" : ""}">
+              <span class="badge badge-llm">${escapeHtml(c.label)}${negText}</span>
+              ${c.predicate ? ` <strong>${escapeHtml(c.predicate)}</strong>` : ""}
+              <span class="note">${idsText}</span>
+              ${c.explanation ? `<div style="margin-top:4px;">${escapeHtml(c.explanation)}</div>` : ""}
+            </div>`;
+          }
+          return `<article class="ev-card">
+            <div class="ev-head">
+              <strong>${titleLink}</strong>
+              <span class="badge badge-${escapeHtml(ev.status)}">${escapeHtml(ev.status_label)}</span>
+            </div>
+            <div class="ev-meta">${escapeHtml(authors)} (${escapeHtml(year)}) · ${escapeHtml(p.source || "")}${dist}</div>
+            ${snippetHtml}
+            ${clsHtml}
+            ${noteHtml}
+          </article>`;
+        }).join("");
+
+        const emptyMsg = (!card.evidences || card.evidences.length === 0)
+          ? `<p class="note">Tidak ada bukti co-occurrence yang lolos jendela ±${card.window_tokens} token dari ${card.total_candidates} kandidat.</p>`
+          : "";
+
+        const bridges = Array.isArray(card.bridges) ? card.bridges : [];
+        const bridgeItemsHtml = bridges.map(bp => {
+          const edges = Array.isArray(bp.edges) ? bp.edges : [];
+          const chainLabels = [];
+          if (edges.length > 0) {
+            chainLabels.push(edges[0].from);
+            for (const e of edges) chainLabels.push(e.to);
+          }
+          const chainHtml = chainLabels.map((lbl, idx) => {
+            const cls = (idx === 0 || idx === chainLabels.length - 1) ? "bridge-node" : "bridge-node mid";
+            const arrow = idx > 0 ? `<span aria-hidden="true">→</span>` : "";
+            return `${arrow}<span class="${cls}">${escapeHtml(lbl)}</span>`;
+          }).join("");
+          const edgesHtml = edges.map(e => {
+            const p = e.paper || {};
+            const pTitle = p.url
+              ? `<a href="${escapeHtml(p.url)}" target="_blank" rel="noopener">${escapeHtml(p.title || "(tanpa judul)")}</a>`
+              : escapeHtml(p.title || "(tanpa judul)");
+            return `<details class="edge-details">
+              <summary>${escapeHtml(e.from)} → ${escapeHtml(e.to)} <span class="note">(${escapeHtml(p.source || "")}${p.year ? `, ${escapeHtml(p.year)}` : ""})</span></summary>
+              <div class="ev-meta">${pTitle}</div>
+              <div class="ev-snippet">${escapeHtml(e.snippet || "")}</div>
+            </details>`;
+          }).join("");
+          const scoreText = typeof bp.score === "number" ? bp.score.toFixed(2) : "0.00";
+          return `<article class="ev-card">
+            <div class="ev-head">
+              <span class="badge badge-hipotesis">${escapeHtml(bp.status_label || "[Hipotesis / Jembatan Tidak Langsung]")}</span>
+              <span class="note">${bp.hop_count} hop · skor bottleneck ${scoreText}</span>
+            </div>
+            <div class="bridge-chain">${chainHtml}</div>
+            ${edgesHtml}
+          </article>`;
+        }).join("");
+
+        const bridgeSectionHtml = bridges.length > 0
+          ? `<div class="rel-card">
+              <strong>Kemungkinan Jembatan (Hipotesis, maks. 2 hop)</strong>
+              <p class="note">Jalur tidak langsung di bawah adalah <strong>hipotesis</strong> untuk ditelusuri lebih lanjut — terpisah dari bukti langsung.</p>
+              ${bridgeItemsHtml}
+            </div>`
+          : "";
+
+        const paramChips = [];
+        const srcBadge = (src) => src === "llm" ? "LLM" : (src === "manual" ? "Manual" : "");
+        if (Array.isArray(card.aliases_x) && card.aliases_x.length) {
+          const s = card.aliases_x_source || "manual";
+          paramChips.push(`<span class="param-chip src-${escapeHtml(s)}">Alias X: <strong>${escapeHtml(card.aliases_x.join(", "))}</strong>${srcBadge(s) ? `<span class="param-src-tag">${srcBadge(s)}</span>` : ""}</span>`);
+        }
+        if (Array.isArray(card.aliases_y) && card.aliases_y.length) {
+          const s = card.aliases_y_source || "manual";
+          paramChips.push(`<span class="param-chip src-${escapeHtml(s)}">Alias Y: <strong>${escapeHtml(card.aliases_y.join(", "))}</strong>${srcBadge(s) ? `<span class="param-src-tag">${srcBadge(s)}</span>` : ""}</span>`);
+        }
+        if (card.sense_note) {
+          const s = card.sense_note_source || "manual";
+          paramChips.push(`<span class="param-chip src-${escapeHtml(s)}">Konteks: <strong>${escapeHtml(card.sense_note)}</strong>${srcBadge(s) ? `<span class="param-src-tag">${srcBadge(s)}</span>` : ""}</span>`);
+        }
+        if (card.manual_bridge) {
+          const s = card.manual_bridge_source || "manual";
+          paramChips.push(`<span class="param-chip src-${escapeHtml(s)}">Jembatan B: <strong>${escapeHtml(card.manual_bridge)}</strong>${srcBadge(s) ? `<span class="param-src-tag">${srcBadge(s)}</span>` : ""}</span>`);
+        }
+        const paramsHtml = paramChips.length ? `<div class="param-chips">${paramChips.join("")}</div>` : "";
+
+        resultArea.innerHTML = `
+          <div class="rel-card">
+            <div class="ev-head">
+              <div>
+                <strong>${escapeHtml(card.x)}</strong> &amp; <strong>${escapeHtml(card.y)}</strong>
+                <span class="note"> · ${card.total_candidates} kandidat · jendela ±${card.window_tokens} token · ${card.used_llm ? "dengan bantuan LLM" : "tanpa LLM"}</span>
+              </div>
+              <span class="badge badge-${escapeHtml(card.overall_status)}">${escapeHtml(card.overall_status_label)}</span>
+            </div>
+            ${paramsHtml}
+            <div class="coverage-grid">${covHtml}</div>
+          </div>
+          <div class="rel-card">
+            <strong>Bukti Langsung (${(card.evidences || []).length})</strong>
+            ${emptyMsg}
+            ${evHtml}
+          </div>
+          ${bridgeSectionHtml}
+        `;
+        resultArea.hidden = false;
+      }
+
+      async function pollJob(jobId) {
+        while (true) {
+          await new Promise(r => setTimeout(r, 700));
+          const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+          if (!resp.ok) throw new Error(`Gagal memeriksa job (${resp.status})`);
+          const job = await resp.json();
+          statusLine.textContent = job.message || job.status;
+          if (job.status === "done") {
+            const card = JSON.parse(job.result_json || "{}");
+            renderCard(card);
+            statusLine.textContent = "Selesai.";
+            return;
+          }
+          if (job.status === "failed") {
+            throw new Error(job.error || "Job relation gagal.");
+          }
+        }
+      }
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        submitBtn.disabled = true;
+        resultArea.hidden = true;
+        statusLine.textContent = "Memulai pencarian hubungan...";
+        try {
+          const payload = {
+            x: document.getElementById("concept-x").value.trim(),
+            y: document.getElementById("concept-y").value.trim(),
+            aliases_x: parseAliases(document.getElementById("aliases-x").value),
+            aliases_y: parseAliases(document.getElementById("aliases-y").value),
+            sense_note: document.getElementById("sense-note").value.trim() || null,
+            window_tokens: Number(document.getElementById("window-tokens").value) || 50,
+            find_bridges: document.getElementById("find-bridges").checked,
+            manual_bridge: document.getElementById("manual-bridge").value.trim() || null,
+          };
+          const resp = await fetch("/api/relation", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+          await pollJob(data.job_id);
+        } catch (err) {
+          statusLine.textContent = `Gagal: ${err.message || err}`;
+        } finally {
+          submitBtn.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -174,32 +174,34 @@ async fn emit(events: Option<&mpsc::Sender<SearchEvent>>, event: SearchEvent) {
 }
 
 /// Dispatch to a source client with `match`, never an async trait object.
-async fn search_source(
+pub(crate) async fn search_source_with_limit(
     state: &AppState,
     source: Source,
     query: &str,
     category: Option<&str>,
+    limit: usize,
 ) -> Result<Vec<Paper>, AppError> {
+    let limit = limit.max(1);
     match source {
-        Source::OpenAlex => state.openalex.search_with_category(query, 10, category).await,
-        Source::Crossref => state.crossref.search_with_category(query, 10, category).await,
+        Source::OpenAlex => state.openalex.search_with_category(query, limit, category).await,
+        Source::Crossref => state.crossref.search_with_category(query, limit, category).await,
         Source::SemanticScholar => {
             state
                 .semantic_scholar
-                .search_with_category(query, 10, category)
+                .search_with_category(query, limit, category)
                 .await
         }
-        Source::Arxiv => state.arxiv.search(query, 10).await,
-        Source::PubMed => state.pubmed.search_with_category(query, 10, category).await,
-        Source::EuropePmc => state.europe_pmc.search_with_category(query, 10, category).await,
-        Source::Doaj => state.doaj.search(query, 10).await,
+        Source::Arxiv => state.arxiv.search(query, limit).await,
+        Source::PubMed => state.pubmed.search_with_category(query, limit, category).await,
+        Source::EuropePmc => state.europe_pmc.search_with_category(query, limit, category).await,
+        Source::Doaj => state.doaj.search(query, limit).await,
         Source::JurnalBsi => {
             crate::oai_pmh::search_local_records(
                 &state.db,
                 crate::oai_pmh::JURNAL_BSI_OAI_URL,
                 query,
                 Source::JurnalBsi,
-                15,
+                limit as i64,
             )
             .await
         }
@@ -207,8 +209,79 @@ async fn search_source(
     }
 }
 
+async fn search_source(
+    state: &AppState,
+    source: Source,
+    query: &str,
+    category: Option<&str>,
+) -> Result<Vec<Paper>, AppError> {
+    let default_limit = match source {
+        Source::JurnalBsi => 15,
+        _ => 10,
+    };
+    search_source_with_limit(state, source, query, category, default_limit).await
+}
+
 /// Wrap a source call with the local SQLite cache (24h TTL for queries) so
 /// repeated searches do not spend provider quota.
+pub(crate) async fn search_source_cached_with_limit(
+    state: &AppState,
+    source: Source,
+    query: &str,
+    category: Option<&str>,
+    limit: usize,
+    use_cache: bool,
+) -> Result<Vec<Paper>, AppError> {
+    if crate::source_http::is_cancelled() {
+        return Err(AppError::Source(Box::new(
+            crate::source_error::SourceError::new(
+                source,
+                crate::source_error::ErrorKind::Cancelled,
+                "pencarian dibatalkan",
+            ),
+        )));
+    }
+    let key = format!("{}|limit={}", query_dedup_key(query), limit.max(1));
+    if use_cache
+        && let Ok(Some(json)) = sqlx::query_scalar::<_, String>(
+            "SELECT papers_json FROM source_cache \
+             WHERE source = ? AND query_key = ? AND expires_at > strftime('%s','now')",
+        )
+        .bind(source.as_str())
+        .bind(&key)
+        .fetch_optional(&state.db)
+        .await
+        && let Ok(papers) = serde_json::from_str::<Vec<Paper>>(&json)
+    {
+        return Ok(papers);
+    }
+    let papers = search_source_with_limit(state, source, query, category, limit).await?;
+    if use_cache {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_secs() as i64)
+            .unwrap_or(0);
+        let expires = now + 24 * 60 * 60;
+        if let Ok(json) = serde_json::to_string(&papers) {
+            let _ = sqlx::query(
+                "INSERT INTO source_cache (source, query_key, papers_json, created_at, expires_at) \
+                 VALUES (?, ?, ?, ?, ?) \
+                 ON CONFLICT(source, query_key) DO UPDATE SET \
+                 papers_json = excluded.papers_json, created_at = excluded.created_at, \
+                 expires_at = excluded.expires_at",
+            )
+            .bind(source.as_str())
+            .bind(&key)
+            .bind(json)
+            .bind(now)
+            .bind(expires)
+            .execute(&state.db)
+            .await;
+        }
+    }
+    Ok(papers)
+}
+
 async fn search_source_cached(
     state: &AppState,
     source: Source,

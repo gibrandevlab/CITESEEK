@@ -15,6 +15,7 @@ pub mod export;
 pub mod history;
 pub mod jobs;
 pub mod papers;
+pub mod relation;
 pub mod search;
 pub mod sessions;
 pub mod settings;
@@ -205,6 +206,7 @@ fn entry<C: Capability>() -> RegisteredCapability {
 fn registry() -> Vec<RegisteredCapability> {
     vec![
         entry::<search::SearchStart>(),
+        entry::<relation::RelationStart>(),
         entry::<embedding::EmbeddingStatus>(),
         entry::<embedding::EmbeddingProviderGet>(),
         entry::<embedding::EmbeddingProviderSet>(),

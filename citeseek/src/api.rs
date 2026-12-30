@@ -126,6 +126,14 @@ pub async fn start_search(
     Ok(Json(SearchStart::run(&ctx, request).await?))
 }
 
+pub async fn start_relation(
+    State(state): State<AppState>,
+    Json(request): Json<crate::relation::RelationRequest>,
+) -> Result<Json<JobIdOutput>, CapError> {
+    let ctx = CapContext::from(&state);
+    Ok(Json(crate::capabilities::relation::RelationStart::run(&ctx, request).await?))
+}
+
 /// Progressive search over Server-Sent Events. The SSE stream is POSTed to
 /// because the question/filters are a JSON body. Events are emitted as
 /// `event: <name>` + `data: <json>`; the final event carries the session id.

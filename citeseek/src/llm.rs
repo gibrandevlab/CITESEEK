@@ -292,7 +292,22 @@ impl LlmClient {
             .collect())
     }
 
-    async fn chat_json_with_repair(&self, messages: &[ChatMessage]) -> Result<Value, AppError> {
+    /// Cheap synchronous check whether an LLM API key or custom local endpoint
+    /// is configured in `.env`. Callers that also want to check database
+    /// providers should call `is_likely_configured_async` or inspect DB state.
+    pub fn is_likely_configured(&self) -> bool {
+        if !self.api_keys.is_empty() {
+            return true;
+        }
+        let lower = self.base_url.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return false;
+        }
+        // Local loopback servers (e.g. Ollama/LM Studio) don't require an API key.
+        lower.contains("localhost") || lower.contains("127.0.0.1") || lower.contains("[::1]")
+    }
+
+    pub(crate) async fn chat_json_with_repair(&self, messages: &[ChatMessage]) -> Result<Value, AppError> {
         let raw = self.chat(messages).await?;
         if let Ok(value) = parse_json_value(&raw) {
             return Ok(value);

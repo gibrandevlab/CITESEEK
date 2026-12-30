@@ -34,6 +34,7 @@ mod prompts;
 mod provider_options;
 mod pubmed;
 mod query_lang;
+pub mod relation;
 mod search;
 mod semantic_scholar;
 mod sessions;
@@ -182,6 +183,10 @@ async fn history_page() -> Html<&'static str> {
     Html(include_str!("../static/riwayat.html"))
 }
 
+async fn relation_page() -> Html<&'static str> {
+    Html(include_str!("../static/hubungan.html"))
+}
+
 async fn settings_page() -> Html<&'static str> {
     Html(include_str!("../static/settings.html"))
 }
@@ -208,6 +213,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/chat", get(chat_page))
         .route("/koleksi", get(collections_page))
         .route("/riwayat", get(history_page))
+        .route("/hubungan", get(relation_page))
         .route("/pengaturan-ai", get(settings_page))
         .route("/logo.png", get(logo))
         .route("/api/health", get(health))
@@ -229,6 +235,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/sources/jurnal-bsi/sync", post(api::jurnal_bsi_sync))
         .route("/api/search", post(api::start_search))
         .route("/api/search/stream", post(api::start_search_stream))
+        .route("/api/relation", post(api::start_relation))
         .route("/api/jobs/{id}", get(api::get_job))
         .route(
             "/api/collections",
