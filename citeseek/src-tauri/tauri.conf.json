@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "CiteSeek",
-  "version": "2.0.5",
+  "version": "2.0.6",
   "identifier": "com.gibrandevlab.citeseek",
   "build": {
     "frontendDist": "../static",
