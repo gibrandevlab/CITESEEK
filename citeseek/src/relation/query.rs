@@ -55,6 +55,79 @@ pub fn collect_terms(primary: &str, aliases: &[String]) -> Vec<String> {
     out
 }
 
+/// A lightweight Indonesian signal used when routing mixed manual/LLM aliases.
+/// Unknown terms are treated as suitable for international English indexes.
+pub fn looks_indonesian(term: &str) -> bool {
+    const INDONESIAN_WORDS: &[&str] = &[
+        "adalah", "akan", "agar", "antara", "atau", "bahwa", "belajar", "berbasis",
+        "dalam", "dan", "dapat", "dari", "depresi", "dengan", "di", "kecemasan",
+        "kesehatan", "motivasi", "pada", "pengaruh", "penelitian", "penggunaan",
+        "perilaku", "retensi", "serta", "tidak", "tidur", "untuk", "yang", "tempe",
+    ];
+    term.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .any(|word| {
+            INDONESIAN_WORDS.contains(&word)
+                || word.ends_with("nya")
+                || word.ends_with("lah")
+                || word.ends_with("kah")
+        })
+}
+
+/// Return the first alias that appears suitable for English-language indexes.
+pub fn best_english_alias(aliases: &[String]) -> Option<&str> {
+    aliases
+        .iter()
+        .find(|alias| !looks_indonesian(alias) && !alias.trim().is_empty())
+        .map(String::as_str)
+}
+
+fn terms_for_language(primary: &str, aliases: &[String], english: bool) -> Vec<String> {
+    collect_terms(primary, aliases)
+        .into_iter()
+        .filter(|term| looks_indonesian(term) != english)
+        .collect()
+}
+
+fn free_text_pair(
+    x: &str,
+    y: &str,
+    ax: &[String],
+    ay: &[String],
+    include_english: bool,
+) -> Vec<String> {
+    let en_x = best_english_alias(ax)
+        .map(strip_quotes)
+        .filter(|term| !term.is_empty())
+        .unwrap_or_else(|| strip_quotes(x));
+    let en_y = best_english_alias(ay)
+        .map(strip_quotes)
+        .filter(|term| !term.is_empty())
+        .unwrap_or_else(|| strip_quotes(y));
+    let original = format!("{} {}", strip_quotes(x), strip_quotes(y));
+    let mut queries = Vec::new();
+    if include_english
+        && (best_english_alias(ax).is_some() || best_english_alias(ay).is_some())
+        && !en_x.is_empty()
+        && !en_y.is_empty()
+    {
+        queries.push(format!("{en_x} {en_y}"));
+    }
+    if !original.trim().is_empty() {
+        queries.push(original);
+    }
+    let mut seen = std::collections::HashSet::new();
+    queries.retain(|query| seen.insert(query.to_lowercase()));
+    queries
+}
+
+fn id_alias_pair(ax: &[String], ay: &[String]) -> Option<(String, String)> {
+    let ix = ax.iter().find(|a| looks_indonesian(a))?;
+    let iy = ay.iter().find(|a| looks_indonesian(a))?;
+    Some((strip_quotes(ix), strip_quotes(iy)))
+}
+
 /// Sanitize a term for safe inclusion inside quotes or boolean expressions.
 fn strip_quotes(term: &str) -> String {
     term.replace(['"', '\'', '(', ')'], " ")
@@ -126,15 +199,38 @@ pub fn build_query_plan(
     if x_terms.is_empty() || y_terms.is_empty() {
         return RelationQueryPlan::Queries(Vec::new());
     }
-    let primary_x = strip_quotes(&x_terms[0]);
-    let primary_y = strip_quotes(&y_terms[0]);
+    let x_en = terms_for_language(x, aliases_x, true);
+    let y_en = terms_for_language(y, aliases_y, true);
+    let x_en = if x_en.is_empty() {
+        vec![x.to_string()]
+    } else {
+        x_en
+    };
+    let y_en = if y_en.is_empty() {
+        vec![y.to_string()]
+    } else {
+        y_en
+    };
 
     match source {
         // OpenAlex supports boolean AND/OR and quoted phrases on `/works?search=`.
         Source::OpenAlex => {
-            let group_x = format_or_group(&x_terms);
-            let group_y = format_or_group(&y_terms);
-            RelationQueryPlan::Queries(vec![format!("({group_x}) AND ({group_y})")])
+            let group_x = format_or_group(&x_en);
+            let group_y = format_or_group(&y_en);
+            let mut queries = vec![format!("({group_x}) AND ({group_y})")];
+            queries.push(format!(
+                "({}) AND ({})",
+                format_boolean_term(x),
+                format_boolean_term(y)
+            ));
+            if let Some((ix, iy)) = id_alias_pair(aliases_x, aliases_y) {
+                queries.push(format!(
+                    "({}) AND ({})",
+                    format_boolean_term(&ix),
+                    format_boolean_term(&iy)
+                ));
+            }
+            RelationQueryPlan::Queries(queries)
         }
 
         // PubMed supports boolean [tiab] plus proximity syntax `"x y"[tiab]:~N`.
@@ -146,52 +242,60 @@ pub fn build_query_plan(
                     .collect::<Vec<_>>()
                     .join(" OR ")
             };
-            let boolean_query = format!(
-                "({}) AND ({})",
-                pubmed_group(&x_terms),
-                pubmed_group(&y_terms)
-            );
+            let boolean_query = format!("({}) AND ({})", pubmed_group(&x_en), pubmed_group(&y_en));
             let mut queries = vec![boolean_query];
             if let Some(n) = proximity.filter(|n| *n > 0) {
-                queries.push(format!("\"{primary_x} {primary_y}\"[tiab]:~{n}"));
+                queries.push(format!("\"{} {}\"[tiab]:~{n}", x_en[0], y_en[0]));
             }
             RelationQueryPlan::Queries(queries)
         }
 
         // Europe PMC supports boolean AND/OR and quoted phrases.
         Source::EuropePmc => {
-            let group_x = format_or_group(&x_terms);
-            let group_y = format_or_group(&y_terms);
+            let group_x = format_or_group(&x_en);
+            let group_y = format_or_group(&y_en);
             RelationQueryPlan::Queries(vec![format!("({group_x}) AND ({group_y})")])
         }
 
         // Semantic Scholar `/graph/v1/paper/search` expects natural text; do
         // not force boolean or proximity operators.
         Source::SemanticScholar => {
-            RelationQueryPlan::Queries(vec![format!("{primary_x} {primary_y}")])
+            RelationQueryPlan::Queries(free_text_pair(x, y, aliases_x, aliases_y, true))
         }
 
         // arXiv client prepends `all:` directly to `query`. Wrap the entire
         // boolean expression in parentheses so OR/AND never escape the `all:`
         // field prefix.
         Source::Arxiv => {
-            let group_x = format_or_group(&x_terms);
-            let group_y = format_or_group(&y_terms);
+            let group_x = format_or_group(&x_en);
+            let group_y = format_or_group(&y_en);
             RelationQueryPlan::Queries(vec![format!("(({group_x}) AND ({group_y}))")])
         }
 
         // DOAJ appends query as a URL path segment (`/search/articles/{query}`).
         // Keep it free of `/`, quotes, `~`, and other path-breaking chars.
         Source::Doaj => {
-            let safe_x = sanitize_doaj_term(&primary_x);
-            let safe_y = sanitize_doaj_term(&primary_y);
-            RelationQueryPlan::Queries(vec![format!("{safe_x} {safe_y}")])
+            let mut queries = free_text_pair(x, y, aliases_x, aliases_y, true);
+            if let Some((ix, iy)) = id_alias_pair(aliases_x, aliases_y) {
+                queries.push(format!("{ix} {iy}"));
+            }
+            queries = queries
+                .into_iter()
+                .map(|q| {
+                    q.split_whitespace()
+                        .map(sanitize_doaj_term)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            queries.dedup();
+            RelationQueryPlan::Queries(queries)
         }
 
         // Crossref REST `/works?query=` is free-text; strict filtering happens
         // locally in `evidence.rs`.
         Source::Crossref => {
-            RelationQueryPlan::Queries(vec![format!("{primary_x} {primary_y}")])
+            RelationQueryPlan::Queries(free_text_pair(x, y, aliases_x, aliases_y, true))
         }
 
         // Local OAI-PMH index (`oai_pmh::search_local_records`) splits on
@@ -227,6 +331,15 @@ mod tests {
     }
 
     #[test]
+    fn detects_common_indonesian_concepts_without_matching_english_substrings() {
+        for term in ["depresi", "kecemasan", "tidur", "tempe", "motivasi"] {
+            assert!(looks_indonesian(term), "{term} should be detected as Indonesian");
+        }
+        assert!(!looks_indonesian("penguin"));
+        assert_eq!(best_english_alias(&aliases(&["kecemasan", "anxiety"])), Some("anxiety"));
+    }
+
+    #[test]
     fn golden_queries_for_all_eight_sources() {
         let ax = aliases(&["tempeh"]);
         let ay = aliases(&["gut microbiome"]);
@@ -234,23 +347,24 @@ mod tests {
         assert_eq!(
             build_query_plan(Source::OpenAlex, "tempe", "microbiota", &ax, &ay, Some(15)),
             RelationQueryPlan::Queries(vec![
-                "(tempe OR tempeh) AND (microbiota OR \"gut microbiome\")".to_string()
+                "(tempeh) AND (microbiota OR \"gut microbiome\")".to_string(),
+                "(tempe) AND (microbiota)".to_string()
             ])
         );
 
         assert_eq!(
             build_query_plan(Source::PubMed, "tempe", "microbiota", &ax, &ay, Some(15)),
             RelationQueryPlan::Queries(vec![
-                "(tempe[tiab] OR tempeh[tiab]) AND (microbiota[tiab] OR \"gut microbiome\"[tiab])"
+                "(tempeh[tiab]) AND (microbiota[tiab] OR \"gut microbiome\"[tiab])"
                     .to_string(),
-                "\"tempe microbiota\"[tiab]:~15".to_string(),
+                "\"tempeh microbiota\"[tiab]:~15".to_string(),
             ])
         );
 
         assert_eq!(
             build_query_plan(Source::EuropePmc, "tempe", "microbiota", &ax, &ay, Some(15)),
             RelationQueryPlan::Queries(vec![
-                "(tempe OR tempeh) AND (microbiota OR \"gut microbiome\")".to_string()
+                "(tempeh) AND (microbiota OR \"gut microbiome\")".to_string()
             ])
         );
 
@@ -263,13 +377,16 @@ mod tests {
                 &ay,
                 Some(15)
             ),
-            RelationQueryPlan::Queries(vec!["tempe microbiota".to_string()])
+            RelationQueryPlan::Queries(vec![
+                "tempeh gut microbiome".to_string(),
+                "tempe microbiota".to_string()
+            ])
         );
 
         assert_eq!(
             build_query_plan(Source::Arxiv, "tempe", "microbiota", &ax, &ay, Some(15)),
             RelationQueryPlan::Queries(vec![
-                "((tempe OR tempeh) AND (microbiota OR \"gut microbiome\"))".to_string()
+                "((tempeh) AND (microbiota OR \"gut microbiome\"))".to_string()
             ])
         );
 
@@ -287,7 +404,10 @@ mod tests {
 
         assert_eq!(
             build_query_plan(Source::Crossref, "tempe", "microbiota", &ax, &ay, Some(15)),
-            RelationQueryPlan::Queries(vec!["tempe microbiota".to_string()])
+            RelationQueryPlan::Queries(vec![
+                "tempeh gut microbiome".to_string(),
+                "tempe microbiota".to_string()
+            ])
         );
 
         assert_eq!(
@@ -297,5 +417,38 @@ mod tests {
                 y_terms: vec!["microbiota".to_string(), "gut microbiome".to_string()],
             }
         );
+    }
+
+    #[test]
+    fn free_text_providers_send_best_english_alias_and_original_pair_once() {
+        let ax = aliases(&["kecemasan", "anxiety"]);
+        let ay = aliases(&["tidur", "sleep disorder"]);
+        let expected = RelationQueryPlan::Queries(vec![
+            "anxiety sleep disorder".to_string(),
+            "kecemasan tidur".to_string(),
+        ]);
+
+        for source in [Source::SemanticScholar, Source::Doaj, Source::Crossref] {
+            assert_eq!(
+                build_query_plan(source, "kecemasan", "tidur", &ax, &ay, None),
+                expected,
+                "unexpected bilingual query plan for {source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn free_text_providers_fall_back_to_original_when_english_alias_is_absent() {
+        let ax = aliases(&["kecemasan"]);
+        let ay = aliases(&["tidur"]);
+        let expected = RelationQueryPlan::Queries(vec!["kecemasan tidur".to_string()]);
+
+        for source in [Source::SemanticScholar, Source::Doaj, Source::Crossref] {
+            assert_eq!(
+                build_query_plan(source, "kecemasan", "tidur", &ax, &ay, None),
+                expected,
+                "unexpected fallback query plan for {source:?}"
+            );
+        }
     }
 }

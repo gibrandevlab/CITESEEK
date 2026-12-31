@@ -237,6 +237,7 @@
       '    <button type="button" data-kind="all" aria-pressed="true">Semua</button>' +
       '    <button type="button" data-kind="search" aria-pressed="false">Cari</button>' +
       '    <button type="button" data-kind="chat" aria-pressed="false">Chat</button>' +
+      '    <button type="button" data-kind="relation" aria-pressed="false">Relasi</button>' +
       "  </div>" +
       '  <div class="cs-session-list" role="list"></div>' +
       '  <p class="cs-empty muted" hidden>Belum ada sesi.</p>' +
@@ -377,7 +378,9 @@
       if (session.kind !== currentKind) {
         var target = session.kind === "chat"
           ? "/chat?s=" + encodeURIComponent(session.id)
-          : "/?s=" + encodeURIComponent(session.id);
+          : session.kind === "relation"
+            ? "/hubungan?session=" + encodeURIComponent(session.id)
+            : "/?s=" + encodeURIComponent(session.id);
         global.location.href = target;
         return;
       }

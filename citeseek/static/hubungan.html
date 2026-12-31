@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" type="image/png" href="/logo.png">
-  <title>Hubungan X &amp; Y — CiteSeek</title>
+  <title>Relasi — CiteSeek</title>
   <script>
     (() => {
       const saved = localStorage.getItem("citeseek-theme") || "system";
@@ -187,7 +187,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 .page-head h1 { margin-bottom: 0.3rem; }
 .page-head p { margin: 0; max-width: 68ch; color: var(--muted); font-size: 0.95rem; }
 
-/* Hubungan specific components (aligned to CiteSeek tokens) */
+/* Relasi specific components (aligned to CiteSeek tokens) */
 .rel-card {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -341,6 +341,37 @@ input[type="checkbox"] {
   margin-top: 12px;
   background: var(--bg);
 }
+.candidate-section > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.candidate-filter {
+  margin: 10px 0 4px;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.candidate-filter label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.candidate-hidden[hidden] { display: none; }
+.context-summary {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+  background: var(--accent-soft);
+}
+.context-summary-label {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+.context-summary p { margin: 0; overflow-wrap: anywhere; }
+.cls-predicate { display: block; margin-top: 5px; }
+.cls-explanation { margin-top: 6px; }
+.cls-citations { margin-top: 8px; }
+.cls-citations ul { margin: 4px 0 0; padding-left: 20px; }
+.cls-citations li { margin-top: 4px; }
 .ev-head {
   display: flex;
   justify-content: space-between;
@@ -434,6 +465,20 @@ mark.hl-y {
   background: var(--bg);
   padding: 10px 12px;
 }
+.bridge-toggle { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.bridge-toggle label { display: grid; gap: 3px; cursor: pointer; }
+.bridge-toggle small { color: var(--muted); font-weight: 400; }
+.example-chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.example-chips button { text-align:left; display:grid; }
+.example-chips button span { color:var(--muted); font-size:.72rem; }
+.query-panel { margin-bottom:12px; }
+.query-group { margin-top:10px; }
+.query-group h3 { font-size:.82rem; margin:0 0 6px; }
+.cov-item small { display:block; margin-top:4px; color:var(--muted); font-weight:400; overflow-wrap:anywhere; }
+.query-warning { padding:9px 12px; border-radius:10px; background:rgba(42,140,146,.1); color:var(--text); margin:8px 0; font-size:.86rem; }
+.result-legend { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
+.legend-item { border:1px solid var(--line); border-radius:10px; padding:7px 10px; font-size:.78rem; }
+.empty-actions { display:flex; flex-wrap:wrap; gap:7px; margin:10px 0; }
 .adv-options summary {
   cursor: pointer;
   color: var(--muted);
@@ -549,6 +594,31 @@ mark.hl-y {
   <link rel="stylesheet" href="/static/assets/citeseek-shell.css">
   <link rel="stylesheet" href="/static/assets/citeseek-ui.css">
   <script src="/static/assets/citeseek-ui.js" defer></script>
+  <script src="/static/assets/citeseek-shell.js"></script>
+  <style>
+.page.page-doc{width:min(768px,calc(100% - 32px))}
+.page-doc:has(#result-area[hidden]){justify-content:center;padding-bottom:8vh}
+.page-doc:has(#result-area[hidden]) .page-head{text-align:center}
+.page-head p{margin-inline:auto}
+#rel-form .composer-box{padding:14px 16px}
+.pair{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:end}
+.pair>span{padding-bottom:9px;color:var(--muted)}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-top:12px}
+.bar label{display:flex;gap:8px;align-items:center;font-size:.88rem}
+.adv-options{background:transparent;border:0;padding:0;margin-top:10px}
+.status-line{display:block;text-align:center;margin:10px 0}
+.example-chips{justify-content:center}
+.verdict{margin:8px 0 20px}
+.verdict h2{margin:0 0 4px;font-size:1.25rem}
+.verdict p{color:var(--muted)}
+.block{margin-top:28px}
+.block>h2,.fold>summary{font-size:1rem;font-weight:600;margin:0 0 4px}
+.fold{margin-top:20px;border-top:1px solid var(--line);padding-top:14px}
+.fold>summary{cursor:pointer}
+.ev-card{background:var(--surface);border-radius:16px}
+.ev-snippet{background:var(--bg);border:0}
+@media(max-width:560px){.pair{grid-template-columns:1fr}.pair>span{display:none}}
+  </style>
 </head>
 <body>
   <nav class="rail" aria-label="Navigasi utama">
@@ -563,7 +633,7 @@ mark.hl-y {
     </a>
     <a href="/hubungan" class="rail-link active" aria-current="page">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="12" r="3"></circle><line x1="9" y1="12" x2="15" y2="12"></line></svg>
-      <span>Hubungan</span>
+      <span>Relasi</span>
     </a>
     <a href="/koleksi" class="rail-link">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
@@ -585,19 +655,20 @@ mark.hl-y {
 
   <main class="page page-doc">
     <header class="page-head">
-      <h1>Pencari Hubungan X &amp; Y</h1>
-      <p>Cari bukti <em>co-occurrence</em> antara dua konsep di 8 sumber (termasuk UBSI e-Journal / OAI-PMH lokal). Sinonim &amp; konteks otomatis disiapkan bila LLM aktif.</p>
+      <h1>Apa relasi keduanya?</h1>
+      <p>Cari paper yang membahas dua konsep sekaligus, dari 8 sumber akademik.</p>
     </header>
 
-    <form id="rel-form" class="rel-card">
-      <div class="grid-2">
-        <div class="rel-field">
-          <label for="concept-x">Konsep X</label>
-          <input id="concept-x" type="text" placeholder="mis. tempe" required>
+    <form id="rel-form">
+      <div class="composer-box">
+        <div class="pair">
+          <div class="rel-field"><label for="concept-x">Konsep pertama</label><input id="concept-x" type="text" placeholder="mis. tempe" required></div>
+          <span aria-hidden="true">↔</span>
+          <div class="rel-field"><label for="concept-y">Konsep kedua</label><input id="concept-y" type="text" placeholder="mis. microbiota" required></div>
         </div>
-        <div class="rel-field">
-          <label for="concept-y">Konsep Y</label>
-          <input id="concept-y" type="text" placeholder="mis. microbiota" required>
+        <div class="bar">
+          <label><input id="find-bridges" type="checkbox">Cari juga konsep penghubung</label>
+          <button id="submit-btn" type="submit" class="primary">Cari relasi</button>
         </div>
       </div>
 
@@ -605,36 +676,29 @@ mark.hl-y {
         <summary>Opsi Lanjutan</summary>
         <div class="grid-2">
           <div class="rel-field">
-            <label for="aliases-x">Alias X (pisah koma, opsional)</label>
+            <label for="aliases-x">Padanan X (pisah koma, opsional)</label>
             <input id="aliases-x" type="text" placeholder="Otomatis via LLM jika kosong">
           </div>
           <div class="rel-field">
-            <label for="aliases-y">Alias Y (pisah koma, opsional)</label>
+            <label for="aliases-y">Padanan Y (pisah koma, opsional)</label>
             <input id="aliases-y" type="text" placeholder="Otomatis via LLM jika kosong">
           </div>
           <div class="rel-field">
-            <label for="sense-note">Catatan Konteks / Sense (opsional)</label>
+            <label for="sense-note">Fokus Konteks (opsional)</label>
             <input id="sense-note" type="text" placeholder="Otomatis via LLM jika kosong">
           </div>
           <div class="rel-field">
-            <label for="window-tokens">Jendela Token (±N)</label>
+            <label for="window-tokens">Kedekatan Kata (±N kata)</label>
             <input id="window-tokens" type="number" min="1" max="300" value="50">
           </div>
           <div class="rel-field">
             <label for="manual-bridge">Jembatan Manual B (opsional)</label>
             <input id="manual-bridge" type="text" placeholder="Otomatis jika cari jembatan aktif">
           </div>
-          <div class="rel-check">
-            <input id="find-bridges" type="checkbox">
-            <label for="find-bridges">Cari jembatan tidak langsung (maks. 2 hop)</label>
-          </div>
         </div>
       </details>
 
-      <div class="actions">
-        <button id="submit-btn" type="submit" class="primary">Cari Hubungan</button>
-        <span id="status-line" class="status-line"></span>
-      </div>
+      <span id="status-line" class="status-line" role="status"></span>
     </form>
 
     <section id="result-area" hidden></section>
@@ -684,6 +748,67 @@ mark.hl-y {
       const resultArea = document.getElementById("result-area");
       const encoder = new TextEncoder();
       const decoder = new TextDecoder();
+      let activeSessionId = null;
+
+      const shell = CiteSeekShell.create({
+        kind: "relation",
+        onOpenSession: session => openStoredSession(session.id),
+        onNewSession: newRelationSession,
+        onSessionDeleted: id => {
+          if (activeSessionId === id) newRelationSession();
+        }
+      });
+
+      function setSessionInUrl(id) {
+        const url = new URL(window.location.href);
+        if (id) url.searchParams.set("session", id);
+        else url.searchParams.delete("session");
+        url.searchParams.delete("x");
+        url.searchParams.delete("y");
+        window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+      }
+
+      function newRelationSession() {
+        activeSessionId = null;
+        shell.sessions.setActive(null);
+        setSessionInUrl(null);
+        form.reset();
+        document.getElementById("window-tokens").value = "50";
+        resultArea.hidden = true;
+        resultArea.replaceChildren();
+        statusLine.textContent = "";
+      }
+
+      async function openStoredSession(id) {
+        statusLine.textContent = "Membuka hasil sesi tersimpan...";
+        try {
+          const resp = await fetch(`/api/sessions/${encodeURIComponent(id)}`);
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.error || `Gagal membuka sesi (${resp.status})`);
+          const session = data.session;
+          if (!session || session.kind !== "relation") throw new Error("Sesi ini bukan hasil Pencari Relasi.");
+          if (!session.results) throw new Error("Hasil sesi ini tidak tersedia.");
+          const card = parseJobCard({ result: session.results });
+          document.getElementById("concept-x").value = card.x;
+          document.getElementById("concept-y").value = card.y;
+          document.getElementById("window-tokens").value = String(card.window_tokens || 50);
+          document.getElementById("find-bridges").checked = Boolean(card.find_bridges || card.manual_bridge);
+          renderCard(card);
+          activeSessionId = id;
+          shell.sessions.setActive(id);
+          setSessionInUrl(id);
+          statusLine.textContent = "Hasil sesi tersimpan.";
+        } catch (err) {
+          statusLine.textContent = `Gagal membuka sesi: ${err.message || err}`;
+        }
+      }
+
+      document.querySelectorAll(".js-example").forEach(btn => btn.addEventListener("click", () => {
+        document.getElementById("concept-x").value = btn.dataset.x;
+        document.getElementById("concept-y").value = btn.dataset.y;
+        document.getElementById("result-area").hidden = true;
+        document.getElementById("concept-x").focus();
+      }));
 
       function parseAliases(raw) {
         return raw.split(",").map(s => s.trim()).filter(Boolean);
@@ -721,6 +846,21 @@ mark.hl-y {
         const totalCandidates = Number.isFinite(Number(card.total_candidates)) ? Number(card.total_candidates) : 0;
         const windowTokens = Number.isFinite(Number(card.window_tokens)) ? Number(card.window_tokens) : 50;
         const evidences = Array.isArray(card.evidences) ? card.evidences : [];
+        const verifiedStatuses = new Set(["ditemukan_langsung", "disebut_bersama"]);
+        const verified = [];
+        const unchecked = [];
+        evidences.forEach((ev, evIdx) => {
+          const item = { ev, evIdx };
+          if (verifiedStatuses.has(ev.status)) verified.push(item);
+          else if (ev.status === "cocok_belum_diperiksa") unchecked.push(item);
+        });
+        const nVerified = verified.length;
+        const mUnchecked = unchecked.length;
+        const mentionsBoth = ({ ev }) => Array.isArray(ev.matched_x) && ev.matched_x.length > 0
+          && Array.isArray(ev.matched_y) && ev.matched_y.length > 0;
+        const candidateVisible = unchecked.filter(mentionsBoth);
+        const candidateHidden = unchecked.filter(item => !mentionsBoth(item));
+        const kHidden = candidateHidden.length;
         const coverage = Array.isArray(card.coverage) ? card.coverage : [];
         const overallStatus = card.overall_status || "tidak_ada_bukti";
         const overallStatusLabel = card.overall_status_label || "Tidak Ada Bukti";
@@ -728,15 +868,20 @@ mark.hl-y {
           ? "dengan bantuan LLM"
           : (card.llm_note ? `tanpa LLM (${escapeHtml(card.llm_note)})` : "tanpa LLM");
 
-        const covHtml = coverage.map(c => {
+        const statusLabels = { ok: "OK", limited: "Terbatas", failed: "Gagal", disabled: "Nonaktif" };
+        const renderCoverage = list => list.map(c => {
           const cls = `cov-${c.status || "failed"}`;
           const count = Number.isFinite(Number(c.count)) ? Number(c.count) : 0;
           const extra = c.warning ? ` title="${escapeHtml(c.warning)}"` : "";
+          const queries = Array.isArray(c.queries) && c.queries.length ? c.queries.join(" · ") : "Tidak ada query (sumber nonaktif)";
           return `<div class="cov-item ${cls}"${extra}>
             <span>${escapeHtml(c.label || c.source || "Sumber")}</span>
-            <strong>${escapeHtml(c.status || "failed")} (${count})</strong>
+            <strong>${escapeHtml(statusLabels[c.status] || "Gagal")} (${count})</strong><small>${escapeHtml(queries)}</small>
           </div>`;
         }).join("");
+        const international = coverage.filter(c => !["doaj", "jurnal_bsi"].includes(c.source));
+        const local = coverage.filter(c => ["doaj", "jurnal_bsi"].includes(c.source));
+        const covHtml = `<section class="query-group"><h3>Sumber Internasional (EN)</h3><div class="coverage-grid">${renderCoverage(international)}</div></section><section class="query-group"><h3>Sumber Nasional/Lokal (ID/Mix)</h3><div class="coverage-grid">${renderCoverage(local)}</div></section>`;
 
         const sourceLabelMap = {
           openalex: "OpenAlex",
@@ -762,11 +907,11 @@ mark.hl-y {
           return d ? `https://doi.org/${encodeURIComponent(d).replace(/%2F/g, "/")}` : "";
         };
 
-        const evHtml = evidences.map((ev, evIdx) => {
+        const renderEvidence = ({ ev, evIdx }) => {
           const p = ev.paper || {};
           const authors = Array.isArray(p.authors) && p.authors.length ? p.authors.slice(0, 3).join(", ") : "Anonim";
           const year = p.year || "tanpa tahun";
-          const dist = ev.token_distance != null ? ` · jarak ${ev.token_distance} token` : "";
+          const dist = ev.token_distance != null ? ` · jarak ${ev.token_distance} kata` : "";
           const langCode = formatLang(p.language);
           const doiUrl = doiHref(p.doi);
           const titleLink = p.url
@@ -783,11 +928,18 @@ mark.hl-y {
             const idsText = Array.isArray(c.sentence_ids) && c.sentence_ids.length
               ? ` · kalimat [${c.sentence_ids.join(", ")}]`
               : "";
+            const citedSentences = Array.isArray(c.cited_sentences)
+              ? c.cited_sentences.filter(sentence => typeof sentence === "string" && sentence.trim())
+              : [];
+            const citedSentencesHtml = citedSentences.length
+              ? `<div class="cls-citations"><strong>Kalimat sumber</strong><ul>${citedSentences.map(sentence => `<li>${escapeHtml(sentence)}</li>`).join("")}</ul></div>`
+              : "";
             clsHtml = `<div class="cls-box${c.negated ? " negated" : ""}">
               <span class="badge badge-llm">${escapeHtml(c.label || "")}${negText}</span>
-              ${c.predicate ? ` <strong>${escapeHtml(c.predicate)}</strong>` : ""}
+              ${c.predicate ? `<strong class="cls-predicate">${escapeHtml(c.predicate)}</strong>` : ""}
               <span class="note">${idsText}</span>
-              ${c.explanation ? `<div style="margin-top:4px;">${escapeHtml(c.explanation)}</div>` : ""}
+              ${c.explanation ? `<div class="cls-explanation">${escapeHtml(c.explanation)}</div>` : ""}
+              ${citedSentencesHtml}
             </div>`;
           }
           const scorePills = `<span class="meta-pill score">X: ${formatPct(ev.similarity_x)}</span>`
@@ -820,14 +972,17 @@ mark.hl-y {
               <span class="save-status" id="ev-save-status-${evIdx}"></span>
             </div>
           </article>`;
-        }).join("");
+        };
+        const verifiedHtml = verified.map(renderEvidence).join("");
+        const candidateVisibleHtml = candidateVisible.map(renderEvidence).join("");
+        const candidateHiddenHtml = candidateHidden.map(renderEvidence).join("");
 
-        const emptyMsg = evidences.length === 0
-          ? `<p class="note">Tidak ada bukti co-occurrence yang lolos jendela ±${windowTokens} token dari ${totalCandidates} kandidat.</p>`
-          : "";
+        const actionsHtml = `<div class="empty-actions"><button type="button" class="mini-btn js-focus-alias">Tambah padanan Inggris</button><button type="button" class="mini-btn js-focus-bridge">Coba konsep penghubung sendiri</button><button type="button" class="mini-btn js-widen">Perlebar jarak kata</button></div>`;
 
         const bridges = Array.isArray(card.bridges) ? card.bridges : [];
-        const bridgeItemsHtml = bridges.map((bp, bpIdx) => {
+        const generic = new Set("produced production development future first identified content qualitative conducted techniques study research analysis results method methods data used using based process level role effect paper approach".split(" "));
+        const isWeak = bp => (bp.edges || []).slice(0, -1).some(e => generic.has(String(e.to).toLowerCase()));
+        const bridgeItems = bridges.map((bp, bpIdx) => {
           const edges = Array.isArray(bp.edges) ? bp.edges : [];
           const chainLabels = [];
           if (edges.length > 0) {
@@ -864,7 +1019,7 @@ mark.hl-y {
           return `<article class="ev-card">
             <div class="ev-head">
               <span class="badge badge-hipotesis">${escapeHtml(bp.status_label || "[Hipotesis / Jembatan Tidak Langsung]")}</span>
-              <span class="meta-pill score">${bp.hop_count} hop · skor ${scorePct}</span>
+              <span class="meta-pill score">${bp.hop_count} langkah · skor ${scorePct}</span>
             </div>
             <div class="bridge-chain">${chainHtml}</div>
             ${edgesHtml}
@@ -873,15 +1028,14 @@ mark.hl-y {
               <span class="save-status" id="bp-save-status-${bpIdx}"></span>
             </div>
           </article>`;
-        }).join("");
+        });
+        const strong = bridgeItems.filter((_, i) => !isWeak(bridges[i]));
+        const weak = bridgeItems.filter((_, i) => isWeak(bridges[i]));
 
-        const bridgeSectionHtml = bridges.length > 0
-          ? `<div class="rel-card">
-              <strong>Kemungkinan Jembatan (Hipotesis, maks. 2 hop)</strong>
-              <p class="note">Jalur tidak langsung di bawah adalah <strong>hipotesis</strong> untuk ditelusuri lebih lanjut — terpisah dari bukti langsung.</p>
-              ${bridgeItemsHtml}
-            </div>`
-          : "";
+        const bridgeSectionHtml =
+          (strong.length ? `<section class="block"><h2>Kemungkinan penghubung (${strong.length})</h2><p class="note">Hipotesis dari paper berbeda, bukan bukti relasi.</p>${strong.join("")}</section>` : "")
+          + (weak.length ? `<details class="fold"><summary>Penghubung lemah (${weak.length})</summary><p class="note">Penghubungnya cuma kata umum, jadi kemungkinan besar tidak bermakna.</p>${weak.join("")}</details>` : "")
+          + (!bridges.length && (card.find_bridges || card.manual_bridge) ? `<p class="note">Belum ada jalur penghubung.</p>` : "");
 
         const paramChips = [];
         const srcBadge = (src) => src === "llm" ? "LLM" : (src === "manual" ? "Manual" : "");
@@ -893,36 +1047,57 @@ mark.hl-y {
           const s = card.aliases_y_source || "manual";
           paramChips.push(`<span class="param-chip src-${escapeHtml(s)}">Alias Y: <strong>${escapeHtml(card.aliases_y.join(", "))}</strong>${srcBadge(s) ? `<span class="param-src-tag">${srcBadge(s)}</span>` : ""}</span>`);
         }
-        if (card.sense_note) {
-          const s = card.sense_note_source || "manual";
-          paramChips.push(`<span class="param-chip src-${escapeHtml(s)}">Konteks: <strong>${escapeHtml(card.sense_note)}</strong>${srcBadge(s) ? `<span class="param-src-tag">${srcBadge(s)}</span>` : ""}</span>`);
-        }
         if (card.manual_bridge) {
           const s = card.manual_bridge_source || "manual";
           paramChips.push(`<span class="param-chip src-${escapeHtml(s)}">Jembatan B: <strong>${escapeHtml(card.manual_bridge)}</strong>${srcBadge(s) ? `<span class="param-src-tag">${srcBadge(s)}</span>` : ""}</span>`);
         }
         const paramsHtml = paramChips.length ? `<div class="param-chips">${paramChips.join("")}</div>` : "";
+        const contextHtml = typeof card.sense_note === "string" && card.sense_note.trim()
+          ? `<div class="context-summary"><span class="context-summary-label">Konteks Pencarian</span><p>${escapeHtml(card.sense_note)}</p></div>`
+          : "";
 
+        const headline = nVerified
+          ? `${nVerified} paper membahas ${escapeHtml(card.x)} dan ${escapeHtml(card.y)}`
+          : `Belum ada bukti langsung antara ${escapeHtml(card.x)} dan ${escapeHtml(card.y)}`;
+        const troubled = coverage.filter(c => c.status === "failed" || c.status === "limited").length;
         resultArea.innerHTML = `
-          <div class="rel-card">
-            <div class="ev-head">
-              <div>
-                <strong>${escapeHtml(card.x)}</strong> &amp; <strong>${escapeHtml(card.y)}</strong>
-                <span class="note"> · ${totalCandidates} kandidat · jendela ±${windowTokens} token · ${llmSummary}</span>
-              </div>
-              <span class="badge badge-${escapeHtml(overallStatus)}">${escapeHtml(overallStatusLabel)}</span>
-            </div>
-            ${paramsHtml}
-            <div class="coverage-grid">${covHtml}</div>
-          </div>
-          <div class="rel-card">
-            <strong>Bukti Langsung (${evidences.length})</strong>
-            ${emptyMsg}
-            ${evHtml}
-          </div>
+          <header class="verdict">
+            <h2>${headline}</h2>
+            <p>${totalCandidates} kandidat diperiksa.${troubled ? ` ${troubled} sumber gagal atau dibatasi, jadi hasil bisa belum lengkap.` : ""}</p>
+            ${nVerified ? "" : actionsHtml}
+          </header>
+          ${nVerified ? `<section class="block"><h2>Bukti dalam satu paper</h2>${verifiedHtml}</section>` : ""}
           ${bridgeSectionHtml}
+          ${mUnchecked ? `<details class="fold candidate-section"><summary>Kandidat belum diperiksa (${mUnchecked})</summary>
+            ${candidateVisibleHtml}
+            ${kHidden > 0 ? `<div class="candidate-filter"><label><input type="checkbox" class="js-show-unmatched"> Tampilkan yang tidak menyebut keduanya (${kHidden})</label></div><div class="candidate-hidden" hidden>${candidateHiddenHtml}</div>` : ""}
+          </details>` : ""}
+          <details class="fold"><summary>Detail pencarian</summary>
+            <p class="note">Kedekatan ±${windowTokens} kata, ${llmSummary}.</p>
+            ${card.query_warning ? `<div class="query-warning">${escapeHtml(card.query_warning)}</div>` : ""}
+            ${paramsHtml}${contextHtml}${covHtml}
+          </details>
         `;
         resultArea.hidden = false;
+        const unmatchedToggle = resultArea.querySelector(".js-show-unmatched");
+        if (unmatchedToggle) unmatchedToggle.addEventListener("change", () => {
+          const hiddenCandidates = resultArea.querySelector(".candidate-hidden");
+          if (hiddenCandidates) hiddenCandidates.hidden = !unmatchedToggle.checked;
+        });
+        resultArea.querySelectorAll(".js-focus-alias").forEach(btn => btn.addEventListener("click", () => {
+          document.querySelector(".adv-options").open = true;
+          document.getElementById("aliases-x").focus();
+        }));
+        resultArea.querySelectorAll(".js-focus-bridge").forEach(btn => btn.addEventListener("click", () => {
+          document.querySelector(".adv-options").open = true;
+          document.getElementById("find-bridges").checked = true;
+          document.getElementById("manual-bridge").focus();
+        }));
+        resultArea.querySelectorAll(".js-widen").forEach(btn => btn.addEventListener("click", () => {
+          document.getElementById("window-tokens").value = "100";
+          document.getElementById("window-tokens").focus();
+          statusLine.textContent = "Jarak diperlebar ke ±100 kata. Tekan Cari Relasi untuk mengulang.";
+        }));
 
         // Wire single-evidence save to collection (bundle with hop_count = 0).
         resultArea.querySelectorAll(".js-save-evidence").forEach(btn => {
@@ -1071,11 +1246,16 @@ mark.hl-y {
       if (initX) document.getElementById("concept-x").value = initX;
       if (initY) document.getElementById("concept-y").value = initY;
 
+      const storedSessionId = initParams.get("session");
+      if (storedSessionId) {
+        openStoredSession(storedSessionId);
+      }
+
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
         submitBtn.disabled = true;
         resultArea.hidden = true;
-        statusLine.textContent = "Memulai pencarian hubungan...";
+          statusLine.textContent = "Memulai pencarian relasi...";
         try {
           const payload = {
             x: document.getElementById("concept-x").value.trim(),
@@ -1095,6 +1275,14 @@ mark.hl-y {
           const data = await resp.json();
           if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
           await pollJob(data.job_id);
+          await shell.sessions.refresh();
+          const question = `${payload.x} & ${payload.y}`;
+          const saved = shell.sessions.getSessions().find(s => s.kind === "relation" && s.question === question);
+          if (saved) {
+            activeSessionId = saved.id;
+            shell.sessions.setActive(saved.id);
+            setSessionInUrl(saved.id);
+          }
         } catch (err) {
           statusLine.textContent = `Gagal: ${err.message || err}`;
         } finally {

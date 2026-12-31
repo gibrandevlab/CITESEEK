@@ -45,51 +45,377 @@ pub const BRIDGE_STATUS_LABEL: &str = "[Hipotesis / Jembatan Tidak Langsung]";
 /// Stopwords and overly generic academic hubs filtered out of bridge extraction.
 const STOPWORDS_AND_HUBS: &[&str] = &[
     // English stopwords
-    "the", "and", "for", "that", "this", "with", "from", "are", "was", "were", "been", "being",
-    "have", "has", "had", "does", "did", "not", "but", "into", "about", "over", "under", "more",
-    "most", "less", "such", "than", "then", "also", "very", "only", "both", "each", "other",
-    "between", "through", "during", "before", "after", "above", "below", "while", "where", "which",
-    "when", "what", "who", "how", "why", "can", "may", "might", "could", "would", "should", "will",
-    "their", "there", "these", "those", "them", "they", "our", "your", "his", "her", "its", "all",
-    "any", "some", "many", "much", "well", "used", "use", "using", "found", "show", "shown",
-    "shows", "high", "higher", "low", "lower", "new", "two", "three", "one", "per", "among",
-    "within", "without", "however", "therefore", "thus", "based", "associated", "significantly",
-    "significant", "compared", "different", "various", "related", "potential", "important",
-    "present", "current", "total", "mean", "rate", "level", "levels", "group", "groups", "time",
-    "year", "years", "case", "cases", "type", "types", "number", "role", "factor", "factors",
+    "the",
+    "and",
+    "for",
+    "that",
+    "this",
+    "with",
+    "from",
+    "are",
+    "was",
+    "were",
+    "been",
+    "being",
+    "have",
+    "has",
+    "had",
+    "does",
+    "did",
+    "not",
+    "but",
+    "into",
+    "about",
+    "over",
+    "under",
+    "more",
+    "most",
+    "less",
+    "such",
+    "than",
+    "then",
+    "also",
+    "very",
+    "only",
+    "both",
+    "each",
+    "other",
+    "between",
+    "through",
+    "during",
+    "before",
+    "after",
+    "above",
+    "below",
+    "while",
+    "where",
+    "which",
+    "when",
+    "what",
+    "who",
+    "how",
+    "why",
+    "can",
+    "may",
+    "might",
+    "could",
+    "would",
+    "should",
+    "will",
+    "their",
+    "there",
+    "these",
+    "those",
+    "them",
+    "they",
+    "our",
+    "your",
+    "his",
+    "her",
+    "its",
+    "all",
+    "any",
+    "some",
+    "many",
+    "much",
+    "well",
+    "used",
+    "use",
+    "using",
+    "found",
+    "show",
+    "shown",
+    "shows",
+    "high",
+    "higher",
+    "low",
+    "lower",
+    "new",
+    "two",
+    "three",
+    "one",
+    "per",
+    "among",
+    "within",
+    "without",
+    "however",
+    "therefore",
+    "thus",
+    "based",
+    "associated",
+    "significantly",
+    "significant",
+    "compared",
+    "different",
+    "various",
+    "related",
+    "potential",
+    "important",
+    "present",
+    "current",
+    "total",
+    "mean",
+    "rate",
+    "level",
+    "levels",
+    "group",
+    "groups",
+    "time",
+    "year",
+    "years",
+    "case",
+    "cases",
+    "type",
+    "types",
+    "number",
+    "role",
+    "factor",
+    "factors",
     // Generic research hubs
-    "study", "studies", "result", "results", "method", "methods", "methodology", "analysis",
-    "research", "paper", "article", "journal", "review", "data", "dataset", "model", "models",
-    "system", "systems", "approach", "proposed", "effect", "effects", "impact", "evaluate",
-    "evaluation", "performance", "objective", "objectives", "conclusion", "conclusions",
-    "background", "introduction", "discussion", "experiment", "experimental", "clinical",
-    "patient", "patients", "sample", "samples", "test", "testing", "finding", "findings",
-    "indonesia", "indonesian", "university", "journal", "author", "authors",
+    "study",
+    "studies",
+    "result",
+    "results",
+    "method",
+    "methods",
+    "methodology",
+    "analysis",
+    "research",
+    "paper",
+    "article",
+    "journal",
+    "review",
+    "data",
+    "dataset",
+    "model",
+    "models",
+    "system",
+    "systems",
+    "approach",
+    "proposed",
+    "effect",
+    "effects",
+    "impact",
+    "evaluate",
+    "evaluation",
+    "performance",
+    "objective",
+    "objectives",
+    "conclusion",
+    "conclusions",
+    "background",
+    "introduction",
+    "discussion",
+    "experiment",
+    "experimental",
+    "clinical",
+    "patient",
+    "patients",
+    "sample",
+    "samples",
+    "test",
+    "testing",
+    "finding",
+    "findings",
+    "indonesia",
+    "indonesian",
+    "university",
+    "journal",
+    "author",
+    "authors",
     // Indonesian stopwords & hubs
-    "yang", "dan", "dari", "untuk", "dengan", "pada", "dalam", "adalah", "ini", "itu", "tidak",
-    "akan", "atau", "sebagai", "oleh", "tentang", "terhadap", "sebuah", "para", "dapat", "lebih",
-    "juga", "serta", "secara", "karena", "hingga", "antara", "sehingga", "namun", "tetapi",
-    "bahwa", "tersebut", "melalui", "berbasis", "hasil", "metode", "penelitian", "analisis",
-    "sistem", "data", "studi", "pengaruh", "penerapan", "penggunaan", "perancangan", "pengembangan",
-    "evaluasi", "kesimpulan", "tujuan", "abstrak", "jurnal", "faktor", "tingkat", "proses",
+    "yang",
+    "dan",
+    "dari",
+    "untuk",
+    "dengan",
+    "pada",
+    "dalam",
+    "adalah",
+    "ini",
+    "itu",
+    "tidak",
+    "akan",
+    "atau",
+    "sebagai",
+    "oleh",
+    "tentang",
+    "terhadap",
+    "sebuah",
+    "para",
+    "dapat",
+    "lebih",
+    "juga",
+    "serta",
+    "secara",
+    "karena",
+    "hingga",
+    "antara",
+    "sehingga",
+    "namun",
+    "tetapi",
+    "bahwa",
+    "tersebut",
+    "melalui",
+    "berbasis",
+    "hasil",
+    "metode",
+    "penelitian",
+    "analisis",
+    "sistem",
+    "data",
+    "studi",
+    "pengaruh",
+    "penerapan",
+    "penggunaan",
+    "perancangan",
+    "pengembangan",
+    "evaluasi",
+    "kesimpulan",
+    "tujuan",
+    "abstrak",
+    "jurnal",
+    "faktor",
+    "tingkat",
+    "proses",
     // Indonesian generic verbs, adjectives & boilerplate hubs
-    "menggunakan", "meningkatkan", "mampu", "membuat", "memberikan", "melakukan", "mendapatkan",
-    "menghasilkan", "membantu", "memiliki", "menjadi", "membutuhkan", "menunjukkan", "menyebabkan",
-    "diketahui", "digunakan", "dilakukan", "diberikan", "dihasilkan", "ditemukan", "diharapkan",
-    "bertujuan", "mempermudah", "mengurangi", "mempengaruhi", "menentukan", "mengetahui",
-    "mengelola", "menganalisis", "merancang", "membangun", "berdasarkan", "merupakan",
-    "berbeda", "lainnya", "seperti", "setiap", "semua", "bisa", "belum", "sudah", "telah",
-    "masih", "sangat", "cukup", "kurang", "tinggi", "rendah", "baik", "baru", "utama", "penting",
-    "khusus", "umum", "beberapa", "banyak", "sedikit", "berbagai", "terkait", "sesuai",
-    "upaya", "kegiatan", "bidang", "masalah", "solusi", "kondisi", "keadaan", "jumlah", "nilai",
-    "cara", "tahap", "bagian", "bentuk", "jenis", "salah", "satu", "tiga", "hanya", "bahkan",
-    "yaitu", "yakni", "maupun", "supaya", "agar", "sebelum", "sesudah", "setelah", "selama",
-    "tanpa", "melainkan", "walaupun", "meskipun", "apabila", "ketika", "saat", "waktu", "tahun",
-    "bulan", "hari", "kota", "desa", "negara", "masyarakat", "orang", "sampel", "variabel",
-    "indikator", "responden", "kuesioner", "wawancara", "observasi", "pengukuran", "pengujian",
-    "validasi", "implementasi", "efektivitas", "efisiensi", "kualitas", "kinerja", "kebutuhan",
-    "kendala", "peluang", "potensi", "manfaat", "dampak", "peran", "fungsi", "konsep", "teori",
-    "model", "kerangka", "pendekatan", "strategi", "teknik", "program", "paling", "dalam",
+    "menggunakan",
+    "meningkatkan",
+    "mampu",
+    "membuat",
+    "memberikan",
+    "melakukan",
+    "mendapatkan",
+    "menghasilkan",
+    "membantu",
+    "memiliki",
+    "menjadi",
+    "membutuhkan",
+    "menunjukkan",
+    "menyebabkan",
+    "diketahui",
+    "digunakan",
+    "dilakukan",
+    "diberikan",
+    "dihasilkan",
+    "ditemukan",
+    "diharapkan",
+    "bertujuan",
+    "mempermudah",
+    "mengurangi",
+    "mempengaruhi",
+    "menentukan",
+    "mengetahui",
+    "mengelola",
+    "menganalisis",
+    "merancang",
+    "membangun",
+    "berdasarkan",
+    "merupakan",
+    "berbeda",
+    "lainnya",
+    "seperti",
+    "setiap",
+    "semua",
+    "bisa",
+    "belum",
+    "sudah",
+    "telah",
+    "masih",
+    "sangat",
+    "cukup",
+    "kurang",
+    "tinggi",
+    "rendah",
+    "baik",
+    "baru",
+    "utama",
+    "penting",
+    "khusus",
+    "umum",
+    "beberapa",
+    "banyak",
+    "sedikit",
+    "berbagai",
+    "terkait",
+    "sesuai",
+    "upaya",
+    "kegiatan",
+    "bidang",
+    "masalah",
+    "solusi",
+    "kondisi",
+    "keadaan",
+    "jumlah",
+    "nilai",
+    "cara",
+    "tahap",
+    "bagian",
+    "bentuk",
+    "jenis",
+    "salah",
+    "satu",
+    "tiga",
+    "hanya",
+    "bahkan",
+    "yaitu",
+    "yakni",
+    "maupun",
+    "supaya",
+    "agar",
+    "sebelum",
+    "sesudah",
+    "setelah",
+    "selama",
+    "tanpa",
+    "melainkan",
+    "walaupun",
+    "meskipun",
+    "apabila",
+    "ketika",
+    "saat",
+    "waktu",
+    "tahun",
+    "bulan",
+    "hari",
+    "kota",
+    "desa",
+    "negara",
+    "masyarakat",
+    "orang",
+    "sampel",
+    "variabel",
+    "indikator",
+    "responden",
+    "kuesioner",
+    "wawancara",
+    "observasi",
+    "pengukuran",
+    "pengujian",
+    "validasi",
+    "implementasi",
+    "efektivitas",
+    "efisiensi",
+    "kualitas",
+    "kinerja",
+    "kebutuhan",
+    "kendala",
+    "peluang",
+    "potensi",
+    "manfaat",
+    "dampak",
+    "peran",
+    "fungsi",
+    "konsep",
+    "teori",
+    "model",
+    "kerangka",
+    "pendekatan",
+    "strategi",
+    "teknik",
+    "program",
+    "paling",
+    "dalam",
 ];
 
 /// Compact paper reference embedded inside a `BridgeEdge`.
@@ -309,7 +635,11 @@ fn edge_dedup_key(edge: &BridgeEdge) -> String {
         .map(|d| d.to_lowercase())
         .or_else(|| edge.paper.id.clone())
         .unwrap_or_else(|| papers::normalized_title(&edge.paper.title));
-    format!("{}->{}@{pid}", edge.from.to_lowercase(), edge.to.to_lowercase())
+    format!(
+        "{}->{}@{pid}",
+        edge.from.to_lowercase(),
+        edge.to.to_lowercase()
+    )
 }
 
 fn path_dedup_key(path: &BridgePath) -> String {
@@ -454,14 +784,9 @@ pub fn find_2hop_bridges(
                 continue;
             }
             let b2_terms = vec![b2.clone()];
-            let Some((s_b1b2, e_b1b2)) = best_verified_edge(
-                connector_pool,
-                b1,
-                &b1_terms,
-                b2,
-                &b2_terms,
-                window_tokens,
-            ) else {
+            let Some((s_b1b2, e_b1b2)) =
+                best_verified_edge(connector_pool, b1, &b1_terms, b2, &b2_terms, window_tokens)
+            else {
                 continue;
             };
             let Some((s_b2y, e_b2y)) =
@@ -492,35 +817,57 @@ pub fn find_2hop_bridges(
     paths
 }
 
+fn concept_pool_queries(concept: &str, aliases: &[String]) -> Vec<String> {
+    let primary = concept.trim();
+    if primary.is_empty() {
+        return Vec::new();
+    }
+    let mut queries = vec![primary.to_string()];
+    if let Some(alias) = query::best_english_alias(aliases) {
+        let alias = alias.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !alias.is_empty() && !alias.eq_ignore_ascii_case(primary) {
+            queries.push(alias);
+        }
+    }
+    queries
+}
+
 async fn fetch_single_concept_pool(
     state: &AppState,
     concept: &str,
+    aliases: &[String],
     category: Option<&str>,
     use_cache: bool,
 ) -> Vec<Paper> {
-    let cleaned = concept.trim();
-    if cleaned.is_empty() {
+    let queries = concept_pool_queries(concept, aliases);
+    if queries.is_empty() {
         return Vec::new();
     }
     let collected: Vec<Vec<Paper>> = stream::iter(BRIDGE_POOL_SOURCES.iter().copied())
         .map(|source| {
             let state = state.clone();
-            let q = cleaned.to_string();
+            let queries = queries.clone();
             let cat = category.map(str::to_string);
             async move {
                 if !state.source_runtime.enabled(source) {
                     return Vec::new();
                 }
-                search::search_source_cached_with_limit(
-                    &state,
-                    source,
-                    &q,
-                    cat.as_deref(),
-                    BRIDGE_FETCH_LIMIT,
-                    use_cache,
-                )
-                .await
-                .unwrap_or_default()
+                let mut found = Vec::new();
+                for q in queries {
+                    if let Ok(mut papers) = search::search_source_cached_with_limit(
+                        &state,
+                        source,
+                        &q,
+                        cat.as_deref(),
+                        BRIDGE_FETCH_LIMIT,
+                        use_cache,
+                    )
+                    .await
+                    {
+                        found.append(&mut papers);
+                    }
+                }
+                found
             }
         })
         .buffer_unordered(4)
@@ -559,8 +906,10 @@ pub async fn discover_bridges(
         .filter(|s| !s.is_empty());
     let use_cache = !request.rerun;
 
-    let x_pool = fetch_single_concept_pool(state, &request.x, category, use_cache).await;
-    let y_pool = fetch_single_concept_pool(state, &request.y, category, use_cache).await;
+    let x_pool =
+        fetch_single_concept_pool(state, &request.x, &request.aliases_x, category, use_cache).await;
+    let y_pool =
+        fetch_single_concept_pool(state, &request.y, &request.aliases_y, category, use_cache).await;
 
     let mut paths = find_1hop_bridges(
         &request.x,
@@ -667,6 +1016,17 @@ pub async fn discover_bridges(
 mod tests {
     use super::*;
 
+    #[test]
+    fn bridge_pool_queries_keep_primary_and_add_best_english_alias() {
+        let aliases = vec!["kecemasan".to_string(), "anxiety".to_string()];
+        assert_eq!(
+            concept_pool_queries(" kecemasan ", &aliases),
+            vec!["kecemasan".to_string(), "anxiety".to_string()]
+        );
+        assert_eq!(concept_pool_queries("anxiety", &aliases), vec!["anxiety".to_string()]);
+        assert!(concept_pool_queries("  ", &aliases).is_empty());
+    }
+
     fn paper(id: &str, title: &str, abstract_text: &str) -> Paper {
         Paper {
             id: Some(id.to_string()),
@@ -756,7 +1116,10 @@ mod tests {
             &connector_pool,
             50,
         );
-        assert!(!paths.is_empty(), "expected 2-hop bridge tempe->tryptophan->serotonin->mood");
+        assert!(
+            !paths.is_empty(),
+            "expected 2-hop bridge tempe->tryptophan->serotonin->mood"
+        );
         let path = &paths[0];
         assert_eq!(path.hop_count, 2);
         assert!(path.hop_count <= MAX_HOP_COUNT);

@@ -93,6 +93,8 @@ pub struct SourceCoverage {
     pub status: String,
     pub count: usize,
     pub warning: Option<String>,
+    #[serde(default)]
+    pub queries: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -124,6 +126,10 @@ pub struct RelationCard {
     pub llm_note: Option<String>,
     #[serde(default)]
     pub bridges: Vec<BridgePath>,
+    #[serde(default)]
+    pub query_warning: Option<String>,
+    #[serde(default)]
+    pub find_bridges: bool,
 }
 
 async fn progress(state: &AppState, job_id: Option<&str>, message: &str) {
@@ -167,6 +173,7 @@ struct SourceFetchOutcome {
     papers: Vec<Paper>,
     errors: Vec<String>,
     disabled: bool,
+    queries: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -380,14 +387,19 @@ async fn resolve_params_with_llm(
             let short = if msg.to_ascii_lowercase().contains("json") {
                 "output LLM bukan JSON valid".to_string()
             } else {
-                format!("auto-fill LLM gagal: {}", msg.chars().take(80).collect::<String>())
+                format!(
+                    "auto-fill LLM gagal: {}",
+                    msg.chars().take(80).collect::<String>()
+                )
             };
             llm_note = Some(short);
             None
         }
         Err(_) => {
             tracing::warn!("auto-fill relation LLM timeout; lanjut dengan input asli");
-            llm_note = Some(format!("auto-fill LLM timeout (>{AUTO_FILL_TIMEOUT_SECS}d)"));
+            llm_note = Some(format!(
+                "auto-fill LLM timeout (>{AUTO_FILL_TIMEOUT_SECS}d)"
+            ));
             None
         }
     };
@@ -429,9 +441,7 @@ pub async fn run_relation(
     } else {
         request.window_tokens.min(300)
     };
-    let limit = request
-        .limit_per_source
-        .clamp(1, MAX_LIMIT_PER_SOURCE);
+    let limit = request.limit_per_source.clamp(1, MAX_LIMIT_PER_SOURCE);
     let category = request
         .filters
         .category
@@ -464,6 +474,7 @@ pub async fn run_relation(
                         papers: Vec::new(),
                         errors: Vec::new(),
                         disabled: true,
+                        queries: Vec::new(),
                     };
                 }
                 let plan = query::build_query_plan(
@@ -476,9 +487,11 @@ pub async fn run_relation(
                 );
                 let mut papers = Vec::new();
                 let mut errors = Vec::new();
+                let mut sent_queries = Vec::new();
                 match plan {
                     RelationQueryPlan::Queries(queries) => {
                         for q in queries {
+                            sent_queries.push(q.clone());
                             match search::search_source_cached_with_limit(
                                 &state,
                                 source,
@@ -498,6 +511,7 @@ pub async fn run_relation(
                         let mut x_hits: Vec<Paper> = Vec::new();
                         let mut y_hits: Vec<Paper> = Vec::new();
                         for term in x_terms {
+                            sent_queries.push(format!("X: {term}"));
                             match search::search_source_cached_with_limit(
                                 &state,
                                 source,
@@ -513,6 +527,7 @@ pub async fn run_relation(
                             }
                         }
                         for term in y_terms {
+                            sent_queries.push(format!("Y: {term}"));
                             match search::search_source_cached_with_limit(
                                 &state,
                                 source,
@@ -541,6 +556,7 @@ pub async fn run_relation(
                     papers,
                     errors,
                     disabled: false,
+                    queries: sent_queries,
                 }
             }
         })
@@ -564,6 +580,7 @@ pub async fn run_relation(
                 status: "disabled".to_string(),
                 count: 0,
                 warning: Some("sumber dinonaktifkan di pengaturan".to_string()),
+                queries: Vec::new(),
             });
             continue;
         }
@@ -588,6 +605,7 @@ pub async fn run_relation(
             status,
             count: outcome.papers.len(),
             warning,
+            queries: outcome.queries.clone(),
         });
         all_papers.extend(outcome.papers.clone());
     }
@@ -710,6 +728,15 @@ pub async fn run_relation(
         Vec::new()
     };
 
+    let has_indonesian_signal = query::looks_indonesian(&x) || query::looks_indonesian(&y);
+    let missing_english_alias = query::best_english_alias(&resolved.aliases_x).is_none()
+        || query::best_english_alias(&resolved.aliases_y).is_none();
+    let query_warning = if !has_llm && has_indonesian_signal && missing_english_alias {
+        Some("LLM tidak aktif; pencarian internasional dapat memakai istilah asli untuk konsep tanpa padanan Inggris. Tambahkan padanan Inggris di kolom Padanan X/Y untuk memperluas pencarian.".to_string())
+    } else {
+        None
+    };
+
     Ok(RelationCard {
         x,
         y,
@@ -731,6 +758,8 @@ pub async fn run_relation(
         used_llm,
         llm_note: if used_llm { None } else { resolved.llm_note },
         bridges,
+        query_warning,
+        find_bridges: effective_request.find_bridges,
     })
 }
 
@@ -773,7 +802,11 @@ pub async fn run_relation_job(state: AppState, job_id: String, request: Relation
                         card.evidences.len(),
                         card.bridges.len(),
                         card.window_tokens,
-                        if card.used_llm { ", dengan LLM" } else { ", tanpa LLM" }
+                        if card.used_llm {
+                            ", dengan LLM"
+                        } else {
+                            ", tanpa LLM"
+                        }
                     );
                     let paper_ids: Vec<String> = card
                         .evidences
